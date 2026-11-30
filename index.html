@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="ja" data-ver="1.13.3">
+<html lang="ja" data-ver="1.14.0">
 <head>
   <meta charset="utf-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, maximum-scale=1, user-scalable=no" />
@@ -15,7 +15,7 @@
   <link rel="icon" type="image/png" sizes="32x32" href="icons/icon-32.png" />
   <link rel="icon" type="image/png" sizes="192x192" href="icons/icon-192.png" />
   <link rel="apple-touch-icon" sizes="180x180" href="icons/icon-180.png" />
-  <link rel="stylesheet" href="css/app.css?v=1.13.3" />
+  <link rel="stylesheet" href="css/app.css?v=1.14.0" />
 </head>
 <body>
   <svg width="0" height="0" style="position:absolute" aria-hidden="true">
@@ -237,20 +237,32 @@
           <button class="ed-step" data-step="piece" data-d="-1">−</button>
           <input id="cntPiece" type="number" inputmode="numeric" min="0" step="1" />
           <button class="ed-step" data-step="piece" data-d="1">＋</button>
-          <span class="cu">個</span>
+          <span class="cu" id="cntPieceU">個</span>
         </div>
       </div>
-      <div class="cnt-total"><span>合計</span><b id="cntTotal">0</b><span class="u">個</span><em id="cntDiff"></em></div>
+      <div class="cnt-total"><span>合計</span><b id="cntTotal">0</b><span class="u" id="cntTotalU">個</span><em id="cntDiff"></em></div>
       <div class="cnt-unit" id="cntUnitBox">1<span id="cntUnitWord">綴り</span> = <input id="cntUnit" type="number" inputmode="numeric" min="1" step="1" /> 個</div>
       <div class="cf-tools">
         <button class="fchip" id="cntSame">帳簿と同じ</button>
         <button class="fchip" id="cntZero">0 にする</button>
         <button class="fchip" id="cntPrev">前の値</button>
       </div>
+      <div class="cnt-why" id="cntWhyBox" hidden>
+        <div class="cw-head"><label for="cntWhy">差異理由</label><em id="cntWhyAmt"></em></div>
+        <input id="cntWhy" type="text" placeholder="差異があるときに入力（任意）" autocomplete="off" />
+        <div class="cf-tools" id="cntWhyChips">
+          <button class="fchip">計上漏れ（入出庫）</button>
+          <button class="fchip">置き場違い</button>
+          <button class="fchip">数え直し済み</button>
+          <button class="fchip">不良・廃棄</button>
+          <button class="fchip">預け品・預かり品</button>
+        </div>
+      </div>
     </div>
     <div class="cf-foot">
       <button class="cf-clear" id="cntClear">入力を取消</button>
       <button class="cf-apply" id="cntSave">保存</button>
+      <button class="cf-apply next" id="cntNext" hidden>保存して次へ</button>
     </div>
   </div>
 
@@ -277,7 +289,7 @@
   <div class="sheet-bg" id="rptBg" hidden></div>
   <div class="panel full" id="rpt" hidden>
     <div class="grip"></div>
-    <div class="panel-title"><h2>棚卸の報告資料</h2><button class="iconbtn" id="rptClose" aria-label="閉じる"><svg><use href="#i-x"/></svg></button></div>
+    <div class="panel-title"><h2 id="rptTitle">棚卸の報告資料</h2><button class="iconbtn" id="rptClose" aria-label="閉じる"><svg><use href="#i-x"/></svg></button></div>
     <div class="panel-scroll">
       <div class="rpt-sum" id="rptSum"></div>
       <p class="fine" id="rptNote"></p>
@@ -285,6 +297,7 @@
     <div class="cf-foot col">
       <button class="cf-apply" id="rptShare"><svg><use href="#i-mail"/></svg>Excel を添付してメール（共有）</button>
       <button class="cf-clear wide" id="rptSave"><svg><use href="#i-download"/></svg>Excel を保存</button>
+      <button class="cf-clear wide" id="rptSheet" hidden><svg><use href="#i-sheet"/></svg>棚卸記入表（印刷用）を保存</button>
     </div>
   </div>
 
@@ -327,9 +340,9 @@
   </div><!-- /root -->
 
   <script src="vendor/jszip.min.js"></script>
-  <script src="js/numfmt.js?v=1.13.3"></script>
-  <script src="js/xlsx-lite.js?v=1.13.3"></script>
-  <script src="js/xlsx-write.js?v=1.13.3"></script>
-  <script src="js/app.js?v=1.13.3"></script>
+  <script src="js/numfmt.js?v=1.14.0"></script>
+  <script src="js/xlsx-lite.js?v=1.14.0"></script>
+  <script src="js/xlsx-write.js?v=1.14.0"></script>
+  <script src="js/app.js?v=1.14.0"></script>
 </body>
 </html>

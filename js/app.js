@@ -2,8 +2,8 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.13.3';
-  const APP_DATE = '2026-09-17';
+  const APP_VERSION = '1.14.0';
+  const APP_DATE = '2026-11-30';
   const START_SHEET = '直近';
   const ALWAYS_RE = /在庫警告/;   // 位置にかかわらず表示対象にするシート
   const BOUNDARY_SHEET = '所要(調整)'; // sheets to the right of this are targets
@@ -381,9 +381,10 @@
     if (onProgress) { onProgress('表示の準備をしています', 88); await tick(); }
     m = makeModel(sheet, state.book.styles);
     m.headerRow = detectHeader(m);
-    m.schedule = detectSchedule(m);
-    m.stock = m.schedule ? null : detectStock(m);
-    m.gridConfig = m.schedule || m.stock ? null : detectGridConfig(m);
+    m.tana = detectTana(m);
+    m.schedule = m.tana ? null : detectSchedule(m);
+    m.stock = m.schedule || m.tana ? null : detectStock(m);
+    m.gridConfig = m.schedule || m.stock || m.tana ? null : detectGridConfig(m);
     state.prepared.set(sheetIndex, m);
     return m;
   }
@@ -631,6 +632,7 @@
   function availableViews(m) {
     const v = [];
     if (m.schedule) { v.push('daily', 'grid', 'raw'); return v; }
+    if (m.tana) v.push('tana');
     if (m.stock) v.push('stock');
     if (m.headerRow > 0 && m.sheet.maxRow > m.headerRow) v.push('cards');
     v.push('grid');
@@ -638,6 +640,7 @@
   }
   function defaultView(m, available) {
     if (available.includes('daily')) return 'daily';
+    if (available.includes('tana')) return 'tana';
     if (available.includes('stock')) return 'stock';
     if (m.gridConfig) return 'grid';
     if (available.includes('cards')) return 'cards';
@@ -720,6 +723,7 @@
     }
     if (pn.view === 'daily') renderDaily(m, body);
     else if (pn.view === 'stock' && m.stock) renderStock(m, body);
+    else if (pn.view === 'tana' && m.tana) renderTana(m, body);
     else if (pn.view === 'cards') renderCards(m, body);
     else if (pn.view === 'grid' && m.schedule) renderScheduleGrid(m, body);
     else renderGrid(m, body);
@@ -1222,6 +1226,15 @@
       if (n) add(`${n}`, 'chg', 'i-check', `実棚入力 ${n}件`);
       if (nd) add(`±${nd}`, 'chg', 'i-edit', `帳簿と差異 ${nd}件`);
     }
+    if (m && m.tana) {
+      const rows = m.tana.allRows.map((r) => tanaRec(m, r));
+      const n = rows.reduce((a, r) => a + (countOf(m, r) ? 1 : 0), 0);
+      const nd = rows.reduce((a, r) => { const d = tanaDiff(m, r); return a + (d !== null && d !== 0 ? 1 : 0); }, 0);
+      const nf = tanaFilterCount(m);
+      if (nf) add(String(nf), '', 'i-filter', `${nf}項目で絞り込み`);
+      if (n) add(`${n}`, 'chg', 'i-check', `実棚入力 ${n}件`);
+      if (nd) add(`±${nd}`, 'chg', 'i-edit', `帳簿と差異 ${nd}件`);
+    }
     if (m && m.gridConfig) {
       const cf = colFilters(m);
       const n = Object.keys(cf).length;
@@ -1520,7 +1533,7 @@
     const byFile = state.checks[f] || (state.checks[f] = {});
     return byFile[m.sheet.name] || (byFile[m.sheet.name] = {});
   }
-  const checkKey = (rec) => rec.code || 'r' + rec.r;
+  const checkKey = (rec) => rec.key || rec.code || 'r' + rec.r;
   /** 表示対象の行。Excel のオートフィルターで隠れた行は「すべて表示」時のみ含める。 */
   function stockRowSet(m) {
     const st = m.stock;
@@ -1966,24 +1979,37 @@
 
   // ---------------------------------------------------------------- 入力パネル
   let cntCtx = null;
-  function openCount(m, rec, onSaved) {
-    const c = countOf(m, rec);
-    const bd = bundleOf(rec);
+  /** 小数で数える単位（Kg・m など）。 */
+  const DEC_UNIT_RE = /^(kg|g|m|cm|mm|l|ml|cc|リットル|kl)$/i;
+  const unitNorm = (u) => String(u || '').normalize('NFKC').trim();
+  function openCount(m, rec, onSaved, next) {
+    const tana = !!rec.tana;
+    const c = tana ? tanaCount(m, rec) : countOf(m, rec);
+    const dec = tana && DEC_UNIT_RE.test(unitNorm(rec.unit));
+    const bd = dec ? { unit: 0, word: 'まとめ' } : bundleOf(rec);
     const unit = c && c.u ? c.u : bd.unit;
-    cntCtx = { m, rec, onSaved, word: bd.word, unit, b: c && c.b != null ? c.b : 0, p: 0, prev: c ? c.n : null };
+    const uw = tana ? (rec.unit && !/^[-－ー]$/.test(rec.unit) ? rec.unit : '') : '個';
+    cntCtx = { m, rec, onSaved, next: next || null, word: bd.word, unit, b: c && c.b != null ? c.b : 0, p: 0, prev: c ? c.n : null, dec, uw, tana };
     if (c) {
       if (c.u > 0 && c.b != null) { cntCtx.b = c.b; cntCtx.p = c.p || 0; }
       else { cntCtx.b = unit > 0 ? Math.floor(c.n / unit) : 0; cntCtx.p = unit > 0 ? c.n - cntCtx.b * unit : c.n; }
     }
     $('cntName').textContent = rec.model || rec.code || `${rec.r} 行目`;
-    $('cntSub').textContent = [rec.code, rec.name].filter(Boolean).join(' · ');
-    $('cntBook').textContent = rec.qty === null ? '—' : sNum(rec.qty) + ' 個';
+    $('cntSub').textContent = (tana ? [rec.code, rec.name, [rec.dept, rec.shelf ? '棚 ' + rec.shelf : ''].filter(Boolean).join(' ')] : [rec.code, rec.name]).filter(Boolean).join(' · ');
+    $('cntBook').textContent = rec.qty === null ? '—' : sNum(rec.qty) + ' ' + uw;
     $('cntPrev').hidden = cntCtx.prev === null;
     $('cntPrev').textContent = cntCtx.prev === null ? '' : `前の値 ${sNum(cntCtx.prev)}`;
+    for (const id of ['cntPieceU', 'cntTotalU']) $(id).textContent = uw;
+    const pc = $('cntPiece');
+    pc.setAttribute('inputmode', dec ? 'decimal' : 'numeric');
+    pc.step = dec ? 'any' : '1';
+    $('cntWhyBox').hidden = !tana;
+    $('cntWhy').value = tana ? ((c && c.why) || rec.xlReason || '') : '';
+    $('cntNext').hidden = !cntCtx.next;
     renderCount();
     openPanel('cnt', 'cntBg');
   }
-  function cntTotal() { const x = cntCtx; return x.unit > 0 ? x.b * x.unit + x.p : x.p; }
+  function cntTotal() { const x = cntCtx; const t = x.unit > 0 ? x.b * x.unit + x.p : x.p; return x.dec ? Math.round(t * 1000) / 1000 : t; }
   function renderCount() {
     const x = cntCtx;
     if (!x) return;
@@ -1991,43 +2017,54 @@
     $('cntBundleRow').hidden = !on;
     $('cntUnitBox').hidden = !on;
     $('cntBundleLbl').textContent = x.word;
-    $('cntBundleUnit').textContent = on ? `× ${x.unit}個` : '';
+    $('cntBundleUnit').textContent = on ? `× ${x.unit}${x.uw || '個'}` : '';
     $('cntUnitWord').textContent = x.word;
-    $('cntPieceLbl').textContent = on ? '端数' : '個数';
-    $('cntBundle').value = x.b;
-    $('cntPiece').value = x.p;
+    $('cntPieceLbl').textContent = on ? '端数' : '数量';
+    if (document.activeElement !== $('cntBundle')) $('cntBundle').value = x.b;
+    if (document.activeElement !== $('cntPiece')) $('cntPiece').value = x.p;
     $('cntUnit').value = x.unit || '';
     const t = cntTotal();
     $('cntTotal').textContent = sNum(t);
-    const d = x.rec.qty === null ? null : t - x.rec.qty;
+    const d = x.rec.qty === null ? null : Math.round((t - x.rec.qty) * 1000) / 1000;
     const em = $('cntDiff');
     em.className = d === null ? '' : d > 0 ? 'plus' : d < 0 ? 'minus' : 'zero';
     em.textContent = d === null ? '' : d === 0 ? '帳簿と一致' : `差異 ${d > 0 ? '+' : ''}${sNum(d)}`;
+    if (x.tana) {
+      $('cntWhyBox').classList.toggle('need', d !== null && d !== 0);
+      const amt = d && x.rec.price ? d * x.rec.price : 0;
+      $('cntWhyAmt').textContent = amt ? `差異金額 ${yenSigned(amt)}` : '';
+    }
     $('cntClear').hidden = !countOf(x.m, x.rec);
   }
   /** 合計個数から綴り数と端数を割り出して入れ直す。 */
   function setCntTotal(n) {
     const x = cntCtx;
     if (!x) return;
-    n = Math.max(0, Math.round(n));
+    n = Math.max(0, x.dec ? Math.round(n * 1000) / 1000 : Math.round(n));
     if (x.unit > 0) { x.b = Math.floor(n / x.unit); x.p = n - x.b * x.unit; }
     else { x.b = 0; x.p = n; }
+    $('cntBundle').blur(); $('cntPiece').blur();
     renderCount();
   }
   function cntStep(which, d) {
     const x = cntCtx;
     if (which === 'bundle') x.b = Math.max(0, (x.b || 0) + d);
-    else x.p = Math.max(0, (x.p || 0) + d);
+    else x.p = Math.max(0, Math.round(((x.p || 0) + d) * 1000) / 1000);
+    $('cntBundle').blur(); $('cntPiece').blur();
     renderCount();
   }
-  function saveCount() {
+  function saveCount(goNext) {
     const x = cntCtx;
     if (!x) return;
     const t = cntTotal();
-    putCount(x.m, x.rec, { n: t, b: x.unit > 0 ? x.b : null, p: x.unit > 0 ? x.p : null, u: x.unit || 0, uw: x.word, at: Date.now() });
-    closePanel('cnt', 'cntBg');
+    const val = { n: t, b: x.unit > 0 ? x.b : null, p: x.unit > 0 ? x.p : null, u: x.unit || 0, uw: x.word, at: Date.now() };
+    if (x.tana) { const w = $('cntWhy').value.trim(); if (w) val.why = w; }
+    putCount(x.m, x.rec, val);
     if (x.onSaved) x.onSaved();
     cntCtx = null;
+    // 「保存して次へ」はパネルを閉じずに、次の品目の内容へ入れ替える
+    if (goNext === true && x.next) { $('cntBundle').blur(); $('cntPiece').blur(); x.next(); return; }
+    closePanel('cnt', 'cntBg');
   }
 
   // ---------------------------------------------------------------- 報告資料
@@ -2082,6 +2119,8 @@
       ? '※ いま絞り込んでいる品番だけが対象です。すべて出すには絞り込みを解除してください。'
       : '※ 元の Excel ファイルは変更していません。';
     rptCtx = { m, list, s };
+    $('rptTitle').textContent = '棚卸の報告資料';
+    $('rptSheet').hidden = true;
     openPanel('rpt', 'rptBg');
   }
   let rptCtx = null;
@@ -2179,6 +2218,699 @@
         toast('この端末では共有できないため Excel を保存しました。メールに添付してください');
         location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
       } else toast('Excel を保存しました');
+    } catch (err) {
+      overlay(false);
+      if (err && err.name === 'AbortError') return;
+      console.error(err);
+      toast('作成に失敗しました: ' + (err && err.message ? err.message : err), true);
+    }
+  }
+
+
+  // ---------------------------------------------------------------- 棚卸表（品目 × 部門 × 棚番）
+  // 基幹システムから出した棚卸表（※ / 部門コード / 部門名称 / 棚番 / 品番 / 在庫数量（当月） /
+  // 実棚値(合計) / 差異 / 対象 / 差異理由 …）を、倉庫・棚番ごとに数えやすく並べる。
+  const TANA_SORTS = [['loc', '棚番順'], ['code', '品番順'], ['model', '機種順'], ['amount', '金額順'], ['qty', '在庫数順'], ['diff', '差異金額順'], ['sheet', 'Excel順']];
+  const TANA_GROUPS = [['cat', '品目'], ['staff', '担当者'], ['supplier', '手配先'], ['unit', '単位']];
+  const TANA_ALL = '*all*';
+  const NO_SHELF = '（棚番なし）';
+  const tNorm = (t) => String(t == null ? '' : t).normalize('NFKC').replace(/\s+/g, '');
+
+  function detectTana(m) {
+    const s = m.sheet;
+    let hr = 0;
+    for (let r = 1; r <= Math.min(10, s.maxRow) && !hr; r++) {
+      const row = s.cells[r];
+      if (!row) continue;
+      let book = false, real = false, code = false;
+      for (let c = 1; c < row.length; c++) {
+        const cl = row[c];
+        if (!cl || cl.t !== 's') continue;
+        const t = tNorm(cl.v);
+        if (/在庫数量\(当月\)|^当月在庫|^帳簿在庫/.test(t)) book = true;
+        if (/^実棚/.test(t)) real = true;
+        if (t === '品番') code = true;
+      }
+      if (book && real && code) hr = r;
+    }
+    if (!hr) return null;
+    const heads = [];
+    for (let c = 1; c <= s.maxCol; c++) heads.push({ c, text: tNorm(m.text(m.cell(hr, c))) });
+    const pick = (...res) => { for (const re of res) { const h = heads.find((x) => x.text && re.test(x.text)); if (h) return h.c; } return 0; };
+    const t = {
+      hr, heads,
+      key: pick(/^※$/, /^キー$/),
+      cat: pick(/^品目名称$/, /品目名/),
+      deptCode: pick(/^部門コード$/, /部門CD/i),
+      dept: pick(/^部門名称$/, /^部門名/, /倉庫/),
+      shelf: pick(/^棚番$/, /棚番|ロケーション/),
+      code: pick(/^品番$/),
+      ext: pick(/^外部コード$/),
+      model: pick(/^代表機種$/, /機種/),
+      name: pick(/^正規品名$/, /^品名$/, /品名/),
+      unit: pick(/^単位$/),
+      price: pick(/^評価単価$/, /単価/),
+      staff: pick(/^担当者名$/, /担当者/),
+      supplier: pick(/^手配先名$/, /手配先名/),
+      prev: pick(/在庫数量\(前月\)/),
+      inQ: pick(/^入庫数量/),
+      outQ: pick(/^出庫数量/),
+      book: pick(/在庫数量\(当月\)/, /^当月在庫/, /^帳簿在庫/),
+      real: pick(/^実棚値/, /^実棚/),
+      target: pick(/^対象$/),
+      reason: pick(/差異理由/),
+      cache: new Map(),
+    };
+    // 実棚値・対象・差異理由より右にある見出しつきの列は、数えた人・場所ごとの記入欄（生産管理1 など）
+    const base = Math.max(t.real, t.target, t.reason, pick(/^差異\(金額\)/), pick(/^差異\(数量\)/));
+    t.countCols = heads.filter((h) => h.c > base && h.text && !m.hiddenCol(h.c)).map((h) => ({ c: h.c, text: h.text }));
+    t.rows = [];
+    t.allRows = [];
+    for (let r = hr + 1; r <= s.maxRow; r++) {
+      if (!m.rowHasValue[r] || !m.has(r, t.code)) continue;
+      t.allRows.push(r);
+      if (!m.hiddenRow(r)) t.rows.push(r);
+    }
+    if (!t.allRows.length) return null;
+    t.hiddenCount = t.allRows.length - t.rows.length;
+    // 部門（倉庫）の一覧
+    const depts = new Map();
+    let nTarget = 0;
+    for (const r of t.allRows) {
+      const rec = tanaRec(m, r, t);
+      if (rec.target) nTarget++;
+      let d = depts.get(rec.dept);
+      if (!d) depts.set(rec.dept, (d = { name: rec.dept, code: rec.deptCode, n: 0, nt: 0 }));
+      d.n++;
+      if (rec.target) d.nt++;
+    }
+    t.depts = Array.from(depts.values()).sort((a, b) => String(a.code).localeCompare(String(b.code), 'ja'));
+    t.nTarget = nTarget;
+    return t;
+  }
+
+  function tanaRec(m, r, tt) {
+    const t = tt || m.tana;
+    let rec = t.cache.get(r);
+    if (rec) return rec;
+    const txt = (c) => (c ? m.text(m.cell(r, c)).trim() : '');
+    const num = (c) => stockNum(m, r, c);
+    let xl = null;
+    for (const h of t.countCols) { const v = num(h.c); if (v !== null) xl = (xl || 0) + v; }
+    rec = {
+      r, tana: true,
+      key: txt(t.key) || 'r' + r,
+      cat: txt(t.cat), deptCode: txt(t.deptCode), dept: txt(t.dept) || '（部門なし）', shelf: txt(t.shelf),
+      code: txt(t.code), ext: txt(t.ext), model: txt(t.model), name: txt(t.name), unit: txt(t.unit),
+      price: num(t.price), staff: txt(t.staff), supplier: txt(t.supplier),
+      prev: num(t.prev), inQ: num(t.inQ), outQ: num(t.outQ), qty: num(t.book),
+      xlReal: xl, target: !!txt(t.target), xlReason: txt(t.reason), caseQty: '',
+    };
+    rec.amount = rec.qty !== null && rec.price !== null ? rec.qty * rec.price : null;
+    t.cache.set(r, rec);
+    return rec;
+  }
+
+  /** アプリで入力した実棚。無ければ Excel の記入欄（生産管理1 など）に入っている値。 */
+  function tanaCount(m, rec) {
+    const c = countOf(m, rec);
+    if (c) return c;
+    if (rec.xlReal !== null) return { n: rec.xlReal, xl: true, why: rec.xlReason, u: 0 };
+    return null;
+  }
+  function tanaDiff(m, rec) {
+    const c = tanaCount(m, rec);
+    return c && rec.qty !== null ? Math.round((c.n - rec.qty) * 1000) / 1000 : null;
+  }
+
+  function tanaUi(m) {
+    const k = 'tana:' + m.sheet.name;
+    let u = state.stockUi[k];
+    if (!u) {
+      // 「対象」に印がある棚卸表は、最初は対象の品目だけを出す
+      u = state.stockUi[k] = { sort: 'loc', f: {}, targetOnly: m.tana.nTarget > 0, dept: TANA_ALL, shelf: TANA_ALL };
+    }
+    if (!u.f) u.f = {};
+    return u;
+  }
+  function tanaBase(m) {
+    const t = m.tana, ui = tanaUi(m);
+    let list = (ui.excelOnly ? t.rows : t.allRows).map((r) => tanaRec(m, r));
+    if (ui.targetOnly && t.nTarget) list = list.filter((x) => x.target);
+    if (ui.dept !== TANA_ALL) list = list.filter((x) => x.dept === ui.dept);
+    return list;
+  }
+  function tanaFiltered(m) {
+    const ui = tanaUi(m);
+    let list = tanaBase(m);
+    if (ui.shelf !== TANA_ALL) list = list.filter((x) => (x.shelf || NO_SHELF) === ui.shelf);
+    if (ui.inStock) list = list.filter((x) => (x.qty || 0) !== 0 || (x.prev || 0) !== 0 || (x.inQ || 0) !== 0 || (x.outQ || 0) !== 0);
+    for (const [key] of TANA_GROUPS) {
+      const sel = ui.f[key];
+      if (sel && sel.length) list = list.filter((x) => sel.indexOf(x[key] || '') >= 0);
+    }
+    if (state.query) list = list.filter((x) => rowMatches(m, x.r));
+    if (ui.unchecked) list = list.filter((x) => !tanaCount(m, x));
+    if (ui.diffOnly) list = list.filter((x) => { const d = tanaDiff(m, x); return d !== null && d !== 0; });
+    const n = (v) => (v === null || v === undefined ? -Infinity : v);
+    const byCode = (a, b) => a.code.localeCompare(b.code, 'ja');
+    if (ui.sort === 'loc') {
+      list.sort((a, b) => a.deptCode.localeCompare(b.deptCode, 'ja') || a.dept.localeCompare(b.dept, 'ja')
+        || (!a.shelf - !b.shelf) || a.shelf.localeCompare(b.shelf, 'ja', { numeric: true }) || byCode(a, b));
+    } else if (ui.sort === 'code') list.sort((a, b) => byCode(a, b) || a.deptCode.localeCompare(b.deptCode, 'ja'));
+    else if (ui.sort === 'model') list.sort((a, b) => (a.model || '￿').localeCompare(b.model || '￿', 'ja') || byCode(a, b));
+    else if (ui.sort === 'amount') list.sort((a, b) => n(b.amount) - n(a.amount));
+    else if (ui.sort === 'qty') list.sort((a, b) => n(b.qty) - n(a.qty));
+    else if (ui.sort === 'diff') {
+      const dv = (x) => { const d = tanaDiff(m, x); return d === null ? -1 : Math.abs(d * (x.price || 0)) + (d ? 1e-6 : 0); };
+      list.sort((a, b) => dv(b) - dv(a));
+    }
+    return list;
+  }
+  function tanaFilterCount(m) {
+    const ui = tanaUi(m);
+    let n = 0;
+    for (const [key] of TANA_GROUPS) if (ui.f[key] && ui.f[key].length) n++;
+    for (const k of ['unchecked', 'diffOnly', 'inStock', 'excelOnly']) if (ui[k]) n++;
+    if (ui.dept !== TANA_ALL) n++;
+    if (ui.shelf !== TANA_ALL) n++;
+    return n;
+  }
+  const qtyU = (v, u) => (v === null || v === undefined ? '—' : sNum(v) + (u && !/^[-－ー]$/.test(u) ? ' ' + u : ''));
+
+  function renderTana(m, container) {
+    const t = m.tana, ui = tanaUi(m);
+    if (ui.dept !== TANA_ALL && !t.depts.some((d) => d.name === ui.dept)) ui.dept = TANA_ALL;
+    const list = tanaFiltered(m);
+    const nf = tanaFilterCount(m);
+
+    // ---- 上部バー
+    const bar = el('div', 'stock-bar');
+    const stats = el('div', 'stock-stats');
+    const tile = (k, v, cls) => { const d = el('div', 'stile' + (cls ? ' ' + cls : '')); d.appendChild(el('i', null, k)); d.appendChild(el('b', null, v)); return d; };
+    const base = tanaBase(m);
+    stats.appendChild(tile('品目', list.length + (list.length !== base.length ? ' / ' + base.length : '')));
+    const amtTile = tile('帳簿金額', '');
+    stats.appendChild(amtTile);
+    const prog = tile('実棚入力', '', 'prog');
+    const pbar = el('span', 'pbar'), pfill = el('i');
+    pbar.appendChild(pfill);
+    prog.appendChild(pbar);
+    stats.appendChild(prog);
+    bar.appendChild(stats);
+
+    // 倉庫（部門）と棚番の選択
+    const loc = el('div', 'tana-loc');
+    const mkSel = (label, opts, cur, onChange) => {
+      const w = el('label', 'tsel' + (cur !== TANA_ALL ? ' on' : ''));
+      w.appendChild(el('i', null, label));
+      const sel = el('select');
+      for (const [v, text] of opts) { const o = el('option', null, text); o.value = v; if (v === cur) o.selected = true; sel.appendChild(o); }
+      sel.addEventListener('change', () => onChange(sel.value));
+      w.appendChild(sel);
+      w.appendChild(svgUse('i-chev'));
+      return w;
+    };
+    const tgt = ui.targetOnly && t.nTarget;
+    const deptOpts = [[TANA_ALL, `すべての部門（${tgt ? t.nTarget : t.allRows.length}）`]];
+    for (const d of t.depts) { const n = tgt ? d.nt : d.n; if (n) deptOpts.push([d.name, `${d.code ? d.code + ' ' : ''}${d.name}（${n}）`]); }
+    loc.appendChild(mkSel('部門・倉庫', deptOpts, ui.dept, (v) => { ui.dept = v; ui.shelf = TANA_ALL; savePrefs(); render(); }));
+    const shelves = new Map();
+    for (const x of base) { const k = x.shelf || NO_SHELF; shelves.set(k, (shelves.get(k) || 0) + 1); }
+    if (ui.shelf !== TANA_ALL && !shelves.has(ui.shelf)) ui.shelf = TANA_ALL;
+    const shelfOpts = [[TANA_ALL, `すべての棚（${shelves.size}）`]].concat(
+      Array.from(shelves.entries()).sort((a, b) => (a[0] === NO_SHELF) - (b[0] === NO_SHELF) || a[0].localeCompare(b[0], 'ja', { numeric: true }))
+        .map(([k, n]) => [k, `${k}（${n}）`]));
+    loc.appendChild(mkSel('棚番', shelfOpts, ui.shelf, (v) => { ui.shelf = v; savePrefs(); render(); }));
+    bar.appendChild(loc);
+
+    const tools = el('div', 'stock-tools');
+    const toolBtn = (label, on, fn, extra) => {
+      const b = el('button', 'schip' + (on ? ' on' : ''));
+      b.appendChild(document.createTextNode(label));
+      if (extra) b.appendChild(el('em', null, extra));
+      b.appendChild(svgUse('i-chev'));
+      b.addEventListener('click', fn);
+      return b;
+    };
+    const quick = (label, key, extra) => {
+      const b = el('button', 'schip q' + (ui[key] ? ' on' : ''));
+      b.appendChild(document.createTextNode(label));
+      if (extra) b.appendChild(el('em', null, extra));
+      b.addEventListener('click', () => { ui[key] = !ui[key]; savePrefs(); render(); });
+      return b;
+    };
+    const rptBtn = el('button', 'schip rpt');
+    rptBtn.appendChild(svgUse('i-download'));
+    rptBtn.appendChild(document.createTextNode('資料'));
+    rptBtn.addEventListener('click', () => openTanaReport(m));
+    tools.appendChild(rptBtn);
+    const sortLabel = (TANA_SORTS.find((x) => x[0] === ui.sort) || TANA_SORTS[0])[1];
+    tools.appendChild(toolBtn('並び替え', ui.panel === 'sort', () => { ui.panel = ui.panel === 'sort' ? '' : 'sort'; savePrefs(); render(); }, sortLabel));
+    const nGroup = TANA_GROUPS.filter(([k]) => ui.f[k] && ui.f[k].length).length;
+    tools.appendChild(toolBtn('絞り込み', ui.panel === 'filter', () => { ui.panel = ui.panel === 'filter' ? '' : 'filter'; savePrefs(); render(); }, nGroup ? String(nGroup) : ''));
+    if (t.nTarget) tools.appendChild(quick('対象のみ', 'targetOnly', String(t.nTarget)));
+    tools.appendChild(quick('未入力のみ', 'unchecked'));
+    tools.appendChild(quick('差異あり', 'diffOnly'));
+    tools.appendChild(quick('在庫・動きあり', 'inStock'));
+    // Excel でオートフィルターを掛けたまま保存されていても、棚卸では全行を出す（押すと Excel の表示どおり）
+    if (t.hiddenCount) tools.appendChild(quick('Excelの絞り込みどおり', 'excelOnly', String(t.rows.length)));
+    bar.appendChild(tools);
+
+    if (ui.panel === 'sort') {
+      const row = el('div', 'stock-panel');
+      for (const [key, label] of TANA_SORTS) {
+        const b = el('button', 'fchip' + (ui.sort === key ? ' on' : ''));
+        b.textContent = label;
+        b.addEventListener('click', () => { ui.sort = key; savePrefs(); render(); });
+        row.appendChild(b);
+      }
+      bar.appendChild(row);
+    }
+    if (ui.panel === 'filter') {
+      const box = el('div', 'stock-panel col');
+      let any = false;
+      for (const [key, label] of TANA_GROUPS) {
+        const seen = new Map();
+        for (const x of base) { const v = x[key] || ''; if (v) seen.set(v, (seen.get(v) || 0) + 1); }
+        if (seen.size < 2) continue;
+        any = true;
+        const grp = el('div', 'sgroup');
+        grp.appendChild(el('div', 'sglabel', label + (seen.size > 40 ? `（多い順 40 / ${seen.size}）` : '')));
+        const row = el('div', 'srow');
+        const sel = ui.f[key] || [];
+        const entries = Array.from(seen.entries()).sort((a, b) => b[1] - a[1]);
+        const shown = entries.slice(0, 40);
+        for (const v of sel) if (!shown.some((e) => e[0] === v)) shown.push([v, seen.get(v) || 0]);
+        for (const [v, n] of shown) {
+          const b = el('button', 'fchip' + (sel.indexOf(v) >= 0 ? ' on' : ''));
+          b.appendChild(document.createTextNode(v));
+          b.appendChild(el('em', null, String(n)));
+          b.addEventListener('click', () => {
+            const cur = (ui.f[key] || []).slice();
+            const i = cur.indexOf(v);
+            if (i >= 0) cur.splice(i, 1); else cur.push(v);
+            if (cur.length) ui.f[key] = cur; else delete ui.f[key];
+            savePrefs(); render();
+          });
+          row.appendChild(b);
+        }
+        grp.appendChild(row);
+        box.appendChild(grp);
+      }
+      if (!any) box.appendChild(el('div', 'psub', '絞り込みに使える項目がありません'));
+      const foot = el('div', 'srow foot');
+      const clr = el('button', 'linkbtn', '絞り込みを解除');
+      clr.addEventListener('click', () => { ui.f = {}; ui.unchecked = false; ui.diffOnly = false; ui.inStock = false; ui.dept = TANA_ALL; ui.shelf = TANA_ALL; savePrefs(); render(); });
+      foot.appendChild(clr);
+      const unc = el('button', 'linkbtn', '実棚の入力をすべて消す');
+      unc.addEventListener('click', () => {
+        const ct = stockCounts(m);
+        const n = Object.keys(ct).length;
+        if (!n) { toast('アプリで入力した実棚はありません'); return; }
+        if (!confirm(`アプリで入力した実棚 ${n} 件をすべて消します（元の Excel の値は残ります）。よろしいですか？`)) return;
+        for (const k of Object.keys(ct)) delete ct[k];
+        savePrefs(); render();
+      });
+      foot.appendChild(unc);
+      box.appendChild(foot);
+      bar.appendChild(box);
+    }
+    container.appendChild(bar);
+
+    // 入力の増減を、再描画せずに集計へ反映する
+    const sync = () => {
+      let cur = 0, dif = 0, amt = 0;
+      for (const x of list) {
+        amt += x.amount || 0;
+        if (tanaCount(m, x)) cur++;
+        const d = tanaDiff(m, x);
+        if (d !== null && d !== 0) dif++;
+      }
+      amtTile.querySelector('b').textContent = fmtYen(amt);
+      prog.querySelector('b').textContent = cur + ' / ' + list.length;
+      pfill.style.width = (list.length ? (cur / list.length) * 100 : 0) + '%';
+      setCount(container, (state.query || nf ? `${list.length}件が該当` : `${list.length}件`)
+        + (cur ? ` · 入力 ${cur}` : '') + (dif ? ` · 差異 ${dif}` : ''));
+      setHeaderStatus(m);
+    };
+    sync();
+
+    // ---- カード一覧（スクロールに合わせて追加描画）
+    const scroller = el('div', 'scroller');
+    const wrap = el('div', 'stocklist');
+    if (!list.length) wrap.appendChild(el('div', 'emptystate', state.query || nf || ui.targetOnly ? '該当する品目がありません' : 'データがありません'));
+    // 見出し（部門 › 棚番）ごとの件数
+    const grpKey = (x) => (ui.sort === 'loc' ? x.dept + '\u0001' + (x.shelf || NO_SHELF) : ui.sort === 'model' ? x.model || '（機種なし）' : null);
+    const grpCount = new Map();
+    if (ui.sort === 'loc' || ui.sort === 'model') for (const x of list) { const k = grpKey(x); grpCount.set(k, (grpCount.get(k) || 0) + 1); }
+    const built = new Map(); // index -> { card, refresh }
+    let pos = 0, lastGrp = null;
+    const CHUNK = 30;
+    const sentinel = el('div');
+    sentinel.style.height = '1px';
+    const io = new IntersectionObserver((en) => { if (en.some((e) => e.isIntersecting)) more(); }, { root: scroller, rootMargin: '800px' });
+    const openAt = (i) => {
+      while (pos <= i && pos < list.length) more();
+      const b = built.get(i);
+      if (!b) return;
+      b.card.scrollIntoView({ block: 'center', behavior: 'smooth' });
+      openCount(m, list[i], b.refresh, i + 1 < list.length ? () => openAt(i + 1) : null);
+    };
+    function more() {
+      const end = Math.min(list.length, pos + CHUNK);
+      const frag = document.createDocumentFragment();
+      for (; pos < end; pos++) {
+        const rec = list[pos];
+        const g = grpKey(rec);
+        if (g !== null && g !== lastGrp) {
+          lastGrp = g;
+          const h = el('div', 'smhead');
+          if (ui.sort === 'loc') {
+            if (ui.dept === TANA_ALL) h.appendChild(el('span', 'dp', rec.dept));
+            h.appendChild(el('b', null, rec.shelf ? '棚 ' + rec.shelf : NO_SHELF));
+          } else h.appendChild(el('b', null, g));
+          h.appendChild(el('span', null, `${grpCount.get(g)}品目`));
+          frag.appendChild(h);
+        }
+        const i = pos;
+        const b = buildTanaCard(m, rec, sync, ui);
+        b.next = i + 1 < list.length ? () => openAt(i + 1) : null;
+        built.set(i, b);
+        frag.appendChild(b.card);
+      }
+      wrap.appendChild(frag);
+      if (pos >= list.length) { io.disconnect(); sentinel.remove(); }
+    }
+    more();
+    wrap.appendChild(sentinel);
+    scroller.appendChild(wrap);
+    container.appendChild(scroller);
+    if (pos < list.length) io.observe(sentinel);
+  }
+
+  function buildTanaCard(m, rec, sync, ui) {
+    const card = el('div', 'scard tcard');
+    const self = { card, refresh: null, next: null };
+
+    const head = el('div', 'scard-head');
+    const chk = el('button', 'schk');
+    chk.setAttribute('aria-label', '帳簿どおりとして記録する');
+    chk.title = '帳簿どおり（差異なし）として記録';
+    chk.appendChild(svgUse('i-check'));
+    chk.addEventListener('click', (e) => {
+      e.stopPropagation();
+      if (countOf(m, rec)) putCount(m, rec, null);
+      else if (rec.qty !== null) putCount(m, rec, { n: rec.qty, b: null, p: null, u: 0, at: Date.now() });
+      else { openCount(m, rec, refresh, self.next); return; }
+      refresh();
+    });
+    head.appendChild(chk);
+    const ttl = el('div', 'ttl');
+    ttl.appendChild(el('b', null, rec.model || rec.code || `${rec.r} 行目`));
+    const sub = el('span');
+    if (rec.code && rec.model) sub.appendChild(el('i', 'cd', rec.code));
+    if (rec.name && rec.name !== rec.model) sub.appendChild(document.createTextNode(rec.name));
+    if (sub.childNodes.length) ttl.appendChild(sub);
+    head.appendChild(ttl);
+    const badges = el('div', 'tbadges');
+    if (rec.shelf) badges.appendChild(el('span', 'kbadge shelf', rec.shelf));
+    if (rec.target) badges.appendChild(el('span', 'kbadge tgt', '対象'));
+    if (badges.childNodes.length) head.appendChild(badges);
+    card.appendChild(head);
+
+    const nums = el('div', 'snums');
+    const numBox = (k, v, cls) => { const d = el('div', 'snum' + (cls ? ' ' + cls : '')); d.appendChild(el('i', null, k)); d.appendChild(el('b', null, v)); return d; };
+    nums.appendChild(numBox('帳簿在庫（当月）', qtyU(rec.qty, rec.unit), 'big'));
+    nums.appendChild(numBox('帳簿金額', fmtYen(rec.amount), 'big'));
+    if (rec.price !== null) nums.appendChild(numBox('評価単価', fmtYen(rec.price)));
+    card.appendChild(nums);
+    if (rec.prev !== null || rec.inQ || rec.outQ) {
+      const mv = el('div', 'tmove');
+      mv.appendChild(el('span', null, `前月 ${sNum(rec.prev)}`));
+      mv.appendChild(el('span', 'in', `入庫 +${sNum(rec.inQ || 0)}`));
+      mv.appendChild(el('span', 'out', `出庫 −${sNum(rec.outQ || 0)}`));
+      card.appendChild(mv);
+    }
+
+    const cnt = el('button', 'scount');
+    cnt.addEventListener('click', () => openCount(m, rec, refresh, self.next));
+    card.appendChild(cnt);
+    const why = el('div', 'twhy');
+    card.appendChild(why);
+
+    const chips = el('div', 'schips');
+    const chip = (k, v) => { if (!v) return; const c = el('span', 'schip-i'); c.appendChild(el('i', null, k)); c.appendChild(document.createTextNode(v)); chips.appendChild(c); };
+    if (ui.dept === TANA_ALL) chip('部門', rec.dept);
+    chip('品目', rec.cat);
+    chip('担当', rec.staff);
+    chip('手配先', rec.supplier);
+    chip('外部', rec.ext);
+    if (chips.childNodes.length) card.appendChild(chips);
+
+    function refresh(initial) {
+      const c = tanaCount(m, rec);
+      const d = tanaDiff(m, rec);
+      card.classList.toggle('counted', !!c);
+      card.classList.toggle('done', !!c);
+      card.classList.toggle('diff', d !== null && d !== 0);
+      cnt.innerHTML = '';
+      cnt.appendChild(el('i', null, '実棚'));
+      if (!c) {
+        cnt.appendChild(el('span', 'none', '未入力'));
+        cnt.appendChild(el('span', 'go', '数を入力'));
+      } else {
+        const v = el('div', 'val');
+        v.appendChild(el('b', null, sNum(c.n)));
+        if (rec.unit && !/^[-－ー]$/.test(rec.unit)) v.appendChild(el('span', 'u', rec.unit));
+        const lab = countLabel(c);
+        if (lab) v.appendChild(el('em', null, `（${lab}）`));
+        if (c.xl) v.appendChild(el('em', 'xl', 'Excel入力済'));
+        cnt.appendChild(v);
+        if (d !== null) {
+          const dv = el('span', 'dv ' + (d > 0 ? 'plus' : d < 0 ? 'minus' : 'zero'));
+          dv.textContent = d === 0 ? '一致' : (d > 0 ? '+' : '') + sNum(d) + (rec.price ? `（${yenSigned(d * rec.price)}）` : '');
+          cnt.appendChild(dv);
+        }
+      }
+      const w = c && c.why;
+      why.hidden = !w;
+      why.textContent = w ? '差異理由: ' + w : '';
+      if (sync && initial !== true) sync();
+    }
+    self.refresh = refresh;
+    refresh(true);
+    return self;
+  }
+
+  // ---------------------------------------------------------------- 棚卸の資料
+  function tanaStats(m, list) {
+    const s = { n: list.length, done: 0, todo: 0, diff: 0, plus: 0, minus: 0, bookAmt: 0, realAmt: 0, diffAmt: 0, plusAmt: 0, minusAmt: 0, noReason: 0, depts: new Map() };
+    for (const x of list) {
+      const price = x.price || 0;
+      let d = s.depts.get(x.dept);
+      if (!d) s.depts.set(x.dept, (d = { name: x.dept, code: x.deptCode, n: 0, done: 0, diff: 0, bookAmt: 0, realAmt: 0, diffAmt: 0 }));
+      d.n++;
+      const ba = x.amount || 0;
+      s.bookAmt += ba; d.bookAmt += ba;
+      const c = tanaCount(m, x);
+      if (!c) { s.todo++; continue; }
+      s.done++; d.done++;
+      s.realAmt += c.n * price; d.realAmt += c.n * price;
+      const df = tanaDiff(m, x);
+      if (df) {
+        s.diff++; d.diff++;
+        const a = df * price;
+        s.diffAmt += a; d.diffAmt += a;
+        if (df > 0) { s.plus++; s.plusAmt += a; } else { s.minus++; s.minusAmt += a; }
+        if (!c.why) s.noReason++;
+      }
+    }
+    s.deptList = Array.from(s.depts.values()).sort((a, b) => String(a.code).localeCompare(String(b.code), 'ja'));
+    return s;
+  }
+  const yenSigned = (v) => (v > 0 ? '+' : v < 0 ? '−' : '') + fmtYen(Math.abs(v));
+
+  function openTanaReport(m) {
+    const list = tanaFiltered(m);
+    const s = tanaStats(m, list);
+    const box = $('rptSum');
+    box.innerHTML = '';
+    const row = (k, v, cls) => { const d = el('div', 'r' + (cls ? ' ' + cls : '')); d.appendChild(el('span', null, k)); d.appendChild(el('b', null, v)); box.appendChild(d); };
+    const head = (t) => { const d = el('div', 'r head'); d.appendChild(el('span', null, t)); box.appendChild(d); };
+    head('棚卸の進捗');
+    row('対象の品目', `${s.n} 件`);
+    row('入力済み', `${s.done} 件`);
+    row('未入力', `${s.todo} 件`, s.todo ? 'warn' : '');
+    row('帳簿と差異あり', `${s.diff} 件（多 ${s.plus} / 少 ${s.minus}）`, s.diff ? 'warn' : '');
+    if (s.noReason) row('差異理由が未入力', `${s.noReason} 件`, 'warn');
+    head('金額');
+    row('帳簿金額の合計', fmtYen(s.bookAmt));
+    row('実棚金額（入力分）', fmtYen(s.realAmt));
+    row('差異金額（多い）', yenSigned(s.plusAmt));
+    row('差異金額（少ない）', yenSigned(s.minusAmt));
+    row('差異金額（差し引き）', yenSigned(s.diffAmt), s.diffAmt ? 'warn' : '');
+    if (s.deptList.length > 1) {
+      head('部門別（入力 / 件数・差異金額）');
+      for (const d of s.deptList) row(`${d.name}`, `${d.done}/${d.n}${d.diff ? ` · 差異${d.diff}` : ''}  ${d.diffAmt ? yenSigned(d.diffAmt) : ''}`, d.diff ? 'warn' : '');
+    }
+    const ui = tanaUi(m);
+    const scope = [ui.targetOnly && m.tana.nTarget ? '対象のみ' : '', ui.dept !== TANA_ALL ? ui.dept : '', ui.shelf !== TANA_ALL ? '棚 ' + ui.shelf : ''].filter(Boolean).join(' / ');
+    $('rptNote').textContent = (tanaFilterCount(m) || state.query || (ui.targetOnly && m.tana.nTarget))
+      ? `※ いま表示している品目（${scope || '絞り込み中'}）だけが対象です。棚卸記入表も同じ範囲・並び順で作ります。`
+      : '※ 元の Excel ファイルは変更していません。棚卸記入表は表示中の並び順で作ります。';
+    rptCtx = { m, list, s, tana: true, scope };
+    $('rptTitle').textContent = '棚卸の資料';
+    $('rptSheet').hidden = false;
+    openPanel('rpt', 'rptBg');
+  }
+
+  async function buildTanaXlsx(m, list, s, scope) {
+    const H = (v) => ({ v, s: 1 });
+    const Y = (v) => (v === null || v === undefined ? null : { v: Math.round(v), s: 8 });
+    const stamp = fmtDateTime(Date.now());
+    const file = state.fileMeta ? state.fileMeta.name : '';
+    const sub = `元ファイル: ${file}   範囲: ${scope || 'すべて'}   作成: ${stamp}   ※元ファイルは変更していません`;
+    const resHead = ['No', '部門コード', '部門名称', '棚番', '品番', '代表機種', '正規品名', '品目', '単位', '評価単価',
+      '前月在庫', '入庫', '出庫', '帳簿在庫(当月)', '実棚', '差異(数量)', '差異(金額)', '状態', '差異理由', '入力日時', '※'];
+    const recRow = (x, i) => {
+      const c = tanaCount(m, x);
+      const d = tanaDiff(m, x);
+      return [
+        i + 1, x.deptCode, x.dept, x.shelf, x.code, x.model, x.name, x.cat, x.unit, x.price,
+        x.prev, x.inQ, x.outQ, x.qty, c ? { v: c.n, s: 2 } : null,
+        d === null ? null : { v: d, s: d ? 10 : 0 }, d === null ? null : Y(d * (x.price || 0)),
+        c ? (d === 0 ? '一致' : d === null ? '入力済' : '差異') + (c.xl ? '（Excel）' : '') : '未入力',
+        c ? c.why || '' : '', c && c.at ? fmtDateTime(c.at) : '', x.key,
+      ];
+    };
+    const res = [[{ v: `棚卸結果（${s.done}/${s.n} 件入力・差異 ${s.diff} 件）`, s: 6 }], [{ v: sub, s: 3 }], [], resHead.map(H)];
+    list.forEach((x, i) => res.push(recRow(x, i)));
+    const dl = list.filter((x) => { const d = tanaDiff(m, x); return d !== null && d !== 0; })
+      .sort((a, b) => Math.abs(tanaDiff(m, b) * (b.price || 0)) - Math.abs(tanaDiff(m, a) * (a.price || 0)));
+    const dif = [[{ v: `差異一覧（${dl.length} 件・差異金額の大きい順）`, s: 6 }], [{ v: sub, s: 3 }], [], resHead.map(H)];
+    dl.forEach((x, i) => dif.push(recRow(x, i)));
+    // 元のシートへ戻すための転記用（※ をキーに VLOOKUP / XLOOKUP できる）
+    const tk = [[{ v: '転記用（※をキーに元の棚卸表へ貼り付け・参照できます）', s: 6 }], [{ v: sub, s: 3 }], [],
+      ['※', '品番', '部門コード', '棚番', '実棚値(合計)', '差異(数量)', '差異(金額)', '差異理由'].map(H)];
+    for (const x of list.slice().sort((a, b) => a.r - b.r)) {
+      const c = countOf(m, x);
+      if (!c) continue;
+      const d = x.qty === null ? null : Math.round((c.n - x.qty) * 1000) / 1000;
+      tk.push([x.key, x.code, x.deptCode, x.shelf, c.n, d, d === null ? null : Math.round(d * (x.price || 0)), c.why || '']);
+    }
+    const sum = [
+      [{ v: '棚卸サマリー', s: 6 }], [{ v: sub, s: 3 }], [],
+      ['項目', '値'].map(H),
+      ['対象の品目', s.n], ['入力済み', s.done], ['未入力', s.todo], ['帳簿と差異あり', s.diff], ['　うち多い', s.plus], ['　うち少ない', s.minus], ['差異理由が未入力', s.noReason],
+      [], ['帳簿金額の合計', Y(s.bookAmt)], ['実棚金額(入力分)', Y(s.realAmt)], ['差異金額(多い)', Y(s.plusAmt)], ['差異金額(少ない)', Y(s.minusAmt)], ['差異金額(差し引き)', Y(s.diffAmt)],
+      [], ['部門コード', '部門名称', '件数', '入力済み', '未入力', '差異件数', '帳簿金額', '実棚金額(入力分)', '差異金額'].map(H),
+    ];
+    for (const d of s.deptList) sum.push([d.code, d.name, d.n, d.done, d.n - d.done, d.diff, Y(d.bookAmt), Y(d.realAmt), Y(d.diffAmt)]);
+    sum.push([{ v: '合計', s: 9 }, { v: '', s: 9 }, { v: s.n, s: 9 }, { v: s.done, s: 9 }, { v: s.todo, s: 9 }, { v: s.diff, s: 9 }, { v: Math.round(s.bookAmt), s: 11 }, { v: Math.round(s.realAmt), s: 11 }, { v: Math.round(s.diffAmt), s: 11 }]);
+    const resCols = [6, 9, 14, 8, 15, 14, 24, 13, 6, 10, 9, 8, 8, 11, 9, 9, 11, 10, 20, 15, 18];
+    return XlsxWrite.build([
+      { name: 'サマリー', cols: [16, 18, 9, 9, 9, 9, 14, 15, 13], rows: sum },
+      { name: '棚卸結果', cols: resCols, rows: res, freeze: 4, filter: true, filterRange: `A4:U${res.length}` },
+      { name: '差異一覧', cols: resCols, rows: dif, freeze: 4, filter: true, filterRange: `A4:U${Math.max(4, dif.length)}` },
+      { name: '転記用', cols: [18, 15, 10, 8, 12, 10, 12, 24], rows: tk, freeze: 4 },
+    ]);
+  }
+
+  /** 紙で数えるときの棚卸記入表（部門 → 棚番ごとに見出し、実棚欄は空欄）。 */
+  async function buildTanaSheetXlsx(m, list, scope) {
+    const H = (v) => ({ v, s: 1 });
+    const file = state.fileMeta ? state.fileMeta.name : '';
+    const d = new Date();
+    const rows = [
+      [{ v: `棚卸記入表　${scope || 'すべて'}　（${list.length} 品目）`, s: 6 }],
+      [{ v: `元ファイル: ${file}   作成: ${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}   実施日：　　月　　日　　担当：　　　　　　確認：　　　　　　`, s: 3 }],
+      [],
+      ['No', '棚番', '品番', '代表機種', '品名', '単位', '帳簿数', '実棚数', '差異', '✓', 'メモ'].map(H),
+    ];
+    let last = null, no = 0;
+    const byLoc = list.slice().sort((a, b) => a.deptCode.localeCompare(b.deptCode, 'ja') || a.dept.localeCompare(b.dept, 'ja')
+      || (!a.shelf - !b.shelf) || a.shelf.localeCompare(b.shelf, 'ja', { numeric: true }) || a.code.localeCompare(b.code, 'ja'));
+    const src = tanaUi(m).sort === 'loc' ? byLoc : list;
+    for (const x of src) {
+      const g = x.dept + '\u0001' + x.shelf;
+      if (g !== last) {
+        last = g;
+        const label = `${x.deptCode ? x.deptCode + ' ' : ''}${x.dept}　›　${x.shelf ? '棚 ' + x.shelf : NO_SHELF}`;
+        rows.push([{ v: label, s: 9 }].concat(Array.from({ length: 10 }, () => ({ v: '', s: 9 }))));
+      }
+      const c = countOf(m, x);
+      const df = c && x.qty !== null ? Math.round((c.n - x.qty) * 1000) / 1000 : null;
+      rows.push([++no, x.shelf, x.code, x.model, x.name, x.unit, x.qty, c ? { v: c.n, s: 2 } : { v: '', s: 7 }, df === null ? { v: '', s: 7 } : df, { v: '', s: 7 }, { v: c && c.why ? c.why : '', s: 7 }]);
+    }
+    return XlsxWrite.build([{
+      name: '棚卸記入表', cols: [5, 8, 15, 16, 30, 5, 9, 10, 8, 4, 18], rows, freeze: 4, rowHt: 21,
+      print: { landscape: true, titleRows: 4 },
+    }]);
+  }
+
+  /** 作ったファイルを共有（メール添付）または保存する。 */
+  async function deliverFile(blob, fname, mode, subject, body) {
+    const f = new File([blob], fname, { type: blob.type });
+    if (NATIVE) { await nativeDeliver(blob, fname, mode, subject, body); return; }
+    if (mode === 'share' && navigator.share && navigator.canShare && navigator.canShare({ files: [f] })) {
+      await navigator.share({ files: [f], title: subject, text: body });
+      return;
+    }
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url; a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 30000);
+    if (mode === 'share') {
+      toast('この端末では共有できないため Excel を保存しました。メールに添付してください');
+      location.href = `mailto:?subject=${encodeURIComponent(subject)}&body=${encodeURIComponent(body)}`;
+    } else toast('Excel を保存しました');
+  }
+  const fileStamp = () => { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return `${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}`; };
+  const safeName = (t) => String(t || '').replace(/[\\/:*?"<>|\s]+/g, '_').slice(0, 40);
+
+  function tanaMailText(s, scope) {
+    const file = state.fileMeta ? state.fileMeta.name : '棚卸表';
+    const L = [];
+    L.push(`「${file}」の棚卸結果をお送りします。`);
+    if (scope) L.push(`範囲: ${scope}`);
+    L.push('');
+    L.push(`対象の品目: ${s.n} 件（入力済み ${s.done} / 未入力 ${s.todo}）`);
+    L.push(`帳簿と差異あり: ${s.diff} 件（多 ${s.plus} / 少 ${s.minus}）`);
+    L.push(`帳簿金額: ${fmtYen(s.bookAmt)} / 実棚金額(入力分): ${fmtYen(s.realAmt)}`);
+    L.push(`差異金額: ${yenSigned(s.diffAmt)}（多 ${yenSigned(s.plusAmt)} / 少 ${yenSigned(s.minusAmt)}）`);
+    L.push('');
+    L.push('詳細は添付の Excel（サマリー・棚卸結果・差異一覧・転記用）をご確認ください。');
+    L.push('※ 元のファイルは変更していません。Order View から送信。');
+    return L.join('\n');
+  }
+
+  async function shareTana(mode) {
+    if (!rptCtx || !rptCtx.tana) return;
+    const { m, list, s, scope } = rptCtx;
+    try {
+      const d = new Date();
+      const fname = `棚卸結果_${scope ? safeName(scope) + '_' : ''}${fileStamp()}.xlsx`;
+      const subject = `【棚卸】${scope || m.sheet.name} ${s.done}/${s.n}件 差異${s.diff}件（${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}）`;
+      overlay(true, 'Excel を作成中…', 60);
+      const blob = await buildTanaXlsx(m, list, s, scope);
+      overlay(false);
+      await deliverFile(blob, fname, mode, subject, tanaMailText(s, scope));
+    } catch (err) {
+      overlay(false);
+      if (err && err.name === 'AbortError') return;
+      console.error(err);
+      toast('作成に失敗しました: ' + (err && err.message ? err.message : err), true);
+    }
+  }
+  async function shareTanaSheet() {
+    const { m, list, scope } = rptCtx;
+    if (!list.length) { toast('表示中の品目がありません'); return; }
+    try {
+      overlay(true, '棚卸記入表を作成中…', 60);
+      const blob = await buildTanaSheetXlsx(m, list, scope);
+      overlay(false);
+      await deliverFile(blob, `棚卸記入表_${scope ? safeName(scope) + '_' : ''}${fileStamp()}.xlsx`, 'save', '棚卸記入表', '');
     } catch (err) {
       overlay(false);
       if (err && err.name === 'AbortError') return;
@@ -3616,7 +4348,7 @@
     for (const b of document.querySelectorAll('#orientSeg button')) b.classList.toggle('on', b.dataset.orient === (state.opts.orient || 'auto'));
   }
 
-  const VIEW_LABELS = { daily: ['日別', 'i-cal'], stock: ['在庫', 'i-stock'], cards: ['カード', 'i-cards'], grid: ['表', 'i-grid'], raw: ['Excel', 'i-sheet'] };
+  const VIEW_LABELS = { daily: ['日別', 'i-cal'], tana: ['棚卸', 'i-check'], stock: ['在庫', 'i-stock'], cards: ['カード', 'i-cards'], grid: ['表', 'i-grid'], raw: ['Excel', 'i-sheet'] };
   function openViewMenu() {
     if (!state.book) return;
     renderViewMenu();
@@ -3804,12 +4536,17 @@
       b.addEventListener('click', () => { if (cntCtx) cntStep(b.dataset.step, +b.dataset.d); });
     }
     $('cntBundle').addEventListener('input', (e) => { if (cntCtx) { cntCtx.b = Math.max(0, parseInt(e.target.value, 10) || 0); renderCount(); } });
-    $('cntPiece').addEventListener('input', (e) => { if (cntCtx) { cntCtx.p = Math.max(0, parseInt(e.target.value, 10) || 0); renderCount(); } });
+    $('cntPiece').addEventListener('input', (e) => { if (cntCtx) { const v = cntCtx.dec ? parseFloat(e.target.value) : parseInt(e.target.value, 10); cntCtx.p = Math.max(0, v || 0); renderCount(); } });
     $('cntUnit').addEventListener('input', (e) => { if (cntCtx) { cntCtx.unit = Math.max(1, parseInt(e.target.value, 10) || 1); renderCount(); } });
     $('cntSame').addEventListener('click', () => { const x = cntCtx; if (!x || x.rec.qty === null) return; setCntTotal(x.rec.qty); });
     $('cntZero').addEventListener('click', () => setCntTotal(0));
     $('cntPrev').addEventListener('click', () => { if (cntCtx && cntCtx.prev !== null) setCntTotal(cntCtx.prev); });
-    $('cntSave').addEventListener('click', saveCount);
+    $('cntSave').addEventListener('click', () => saveCount(false));
+    $('cntNext').addEventListener('click', () => saveCount(true));
+    for (const b of document.querySelectorAll('#cntWhyChips .fchip')) {
+      b.addEventListener('click', () => { const i = $('cntWhy'); i.value = i.value === b.textContent ? '' : b.textContent; });
+    }
+    $('rptSheet').addEventListener('click', () => { if (rptCtx && rptCtx.tana) shareTanaSheet(); });
     $('cntClear').addEventListener('click', () => {
       const x = cntCtx;
       if (!x) return;
@@ -3821,8 +4558,8 @@
     // 報告資料
     $('rptBg').addEventListener('click', () => closePanel('rpt', 'rptBg'));
     $('rptClose').addEventListener('click', () => closePanel('rpt', 'rptBg'));
-    $('rptShare').addEventListener('click', () => shareStocktake('share'));
-    $('rptSave').addEventListener('click', () => shareStocktake('save'));
+    $('rptShare').addEventListener('click', () => (rptCtx && rptCtx.tana ? shareTana('share') : shareStocktake('share')));
+    $('rptSave').addEventListener('click', () => (rptCtx && rptCtx.tana ? shareTana('save') : shareStocktake('save')));
 
     $('aboutBg').addEventListener('click', () => closePanel('about', 'aboutBg'));
     $('aboutClose').addEventListener('click', () => closePanel('about', 'aboutBg'));

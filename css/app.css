@@ -28,7 +28,7 @@
   --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
   --scale: 1;
   --head-bg: #e8ebe9;        /* 行・列の項目行（見出し）の地色 */
-  --app-css-ver: "1.13.3";   /* scripts/bump-version.py が書き換える。JS 側で古い CSS を検出するのに使う */
+  --app-css-ver: "1.14.0";   /* scripts/bump-version.py が書き換える。JS 側で古い CSS を検出するのに使う */
   color-scheme: light;
 }
 
@@ -893,3 +893,32 @@ body.land .smhead { grid-column: 1 / -1; }
 .panel#ao .cf-foot.col .cf-apply + .cf-apply { background: var(--green-dark); }
 .bigbtn.sm { font-size: 14px; padding: 12px; margin: 4px 0 2px; border-radius: 12px; }
 .bigbtn.sm svg { width: 18px; height: 18px; }
+
+/* ---- 棚卸表（品目 × 部門 × 棚番） */
+.tana-loc { display: flex; gap: 6px; }
+.tsel { position: relative; flex: 1 1 0; min-width: 0; display: flex; flex-direction: column; padding: 4px 26px 5px 10px; border: 1px solid var(--line-2); border-radius: 10px; background: var(--surface); }
+.tsel.on { border-color: var(--green); background: var(--green-light); }
+.tsel i { font-style: normal; font-size: 10.5px; color: var(--ink-3); line-height: 1.2; }
+.tsel select { appearance: none; -webkit-appearance: none; border: 0; background: transparent; font: inherit; font-size: 13.5px; font-weight: 700; color: var(--green-deep); padding: 0; width: 100%; min-width: 0; text-overflow: ellipsis; }
+.tsel select:focus { outline: none; }
+.tsel svg { position: absolute; right: 8px; top: 50%; width: 14px; height: 14px; transform: translateY(-50%); opacity: .55; pointer-events: none; }
+.tana-loc .tsel:first-child { flex-grow: 1.5; }
+.tbadges { flex: none; display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
+.kbadge.shelf { background: #eef3fb; border-color: #c3d4ee; color: #2a55a8; font-variant-numeric: tabular-nums; }
+.kbadge.tgt { background: #fde7f6; border-color: #f2b8de; color: #a3237a; font-size: .74em; }
+.tmove { display: flex; flex-wrap: wrap; gap: 4px 12px; padding: 0 12px 8px; font-size: .8em; color: var(--ink-3); font-variant-numeric: tabular-nums; }
+.tmove .in { color: var(--ok); }
+.tmove .out { color: var(--warn); }
+.twhy { padding: 6px 12px; font-size: .82em; color: var(--warn); background: #fff8ec; border-top: 1px solid #ffe2b8; }
+.twhy[hidden] { display: none; }
+.scount .val em.xl { margin-left: 4px; padding: 1px 6px; border-radius: 6px; background: #eef3fb; color: #2a55a8; font-size: .7em; font-weight: 700; }
+.smhead .dp { font-size: .8em; font-weight: 700; color: var(--ink-2); padding: 1px 7px; border-radius: 6px; background: var(--surface); border: 1px solid var(--line); }
+.cnt-why { margin-top: 14px; padding-top: 10px; border-top: 1px solid var(--line); }
+.cnt-why .cw-head { display: flex; align-items: baseline; gap: 8px; margin-bottom: 6px; }
+.cnt-why label { font-size: 12.5px; font-weight: 700; color: var(--ink-2); }
+.cnt-why em { margin-left: auto; font-style: normal; font-size: 12.5px; font-weight: 700; color: var(--warn); font-variant-numeric: tabular-nums; }
+.cnt-why input { width: 100%; height: 42px; border: 1px solid var(--line-2); border-radius: 10px; padding: 0 10px; font-size: 15px; background: var(--surface); }
+.cnt-why.need input { border-color: #ffb74d; background: #fffaf2; }
+.cnt-why .cf-tools { margin-top: 8px; }
+.cf-foot .cf-apply.next { background: var(--green-dark); }
+.cf-foot .cf-apply.next[hidden] { display: none; }
