@@ -28,7 +28,7 @@
   --font: -apple-system, BlinkMacSystemFont, "Hiragino Sans", "Hiragino Kaku Gothic ProN", "Noto Sans JP", "Yu Gothic UI", "Meiryo", "Segoe UI", Roboto, sans-serif;
   --scale: 1;
   --head-bg: #e8ebe9;        /* 行・列の項目行（見出し）の地色 */
-  --app-css-ver: "1.14.0";   /* scripts/bump-version.py が書き換える。JS 側で古い CSS を検出するのに使う */
+  --app-css-ver: "1.15.0";   /* scripts/bump-version.py が書き換える。JS 側で古い CSS を検出するのに使う */
   color-scheme: light;
 }
 
@@ -922,3 +922,66 @@ body.land .smhead { grid-column: 1 / -1; }
 .cnt-why .cf-tools { margin-top: 8px; }
 .cf-foot .cf-apply.next { background: var(--green-dark); }
 .cf-foot .cf-apply.next[hidden] { display: none; }
+
+/* ---- 棚卸カード: 品目・気高コード・代表機種・外部コードを目立たせる */
+.tc-top { display: flex; align-items: center; gap: 6px; padding: 8px 10px 6px 8px; background: var(--green-light); border-bottom: 1px solid var(--line); flex-wrap: wrap; }
+.scard.done .tc-top { background: var(--surface-2); }
+.tc-hin { flex: 1 1 auto; min-width: 0; display: inline-flex; align-items: center; gap: 6px; font-size: .86em; font-weight: 700; color: var(--green-deep); overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.tc-hin b { flex: none; padding: 2px 7px; border-radius: 6px; background: var(--green); color: #fff; font-size: .92em; font-variant-numeric: tabular-nums; }
+.tc-ids { display: grid; grid-template-columns: 1fr 1fr; border-bottom: 1px solid var(--line); }
+.tc-id { min-width: 0; padding: 6px 12px 7px; border-right: 1px solid var(--line); border-top: 1px solid var(--line); }
+.tc-id:nth-child(2n) { border-right: 0; }
+.tc-id:nth-child(-n+2) { border-top: 0; }
+.tc-id i { display: block; font-style: normal; font-size: .7em; color: var(--ink-3); line-height: 1.25; }
+.tc-id b { display: block; font-weight: 800; overflow-wrap: anywhere; line-height: 1.25; font-variant-numeric: tabular-nums; }
+.tc-id.code b { font-size: 1.32em; color: var(--ink); letter-spacing: .02em; font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.tc-id.model b { font-size: 1.32em; color: var(--green-deep); }
+.tc-id.ext b { font-size: 1.04em; color: #2a55a8; font-family: ui-monospace, "SFMono-Regular", Menlo, Consolas, monospace; }
+.tc-id.name b { font-size: .92em; font-weight: 600; color: var(--ink-2); }
+.tc-id b:empty { color: var(--ink-3); }
+.tmove .dp { color: var(--ink-2); font-weight: 600; }
+.tc-count { padding: 10px 12px; }
+.tc-count .val { flex-direction: column; align-items: flex-start; gap: 1px; }
+.tc-count .val .tl { display: flex; align-items: baseline; gap: 4px; }
+.tc-count .val .br { font-size: .74em; color: var(--ink-2); overflow-wrap: anywhere; }
+.tc-count .go { padding: 7px 14px; font-size: .86em; }
+
+/* ---- 数量入力パネル */
+.panel.tcnt .tci-tags { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 6px; }
+.panel.tcnt .tci-tags .tc-hin { flex: 0 1 auto; font-size: 13px; }
+.panel.tcnt .tc-ids { border: 1px solid var(--line); border-radius: 12px; overflow: hidden; font-size: 14px; }
+.panel.tcnt .tc-ids .tc-id.code b, .panel.tcnt .tc-ids .tc-id.model b { font-size: 19px; }
+.tcb { display: flex; align-items: baseline; gap: 8px; margin-top: 8px; padding: 8px 10px; border-radius: 10px; background: var(--surface-2); border: 1px solid var(--line); font-size: 12.5px; color: var(--ink-3); }
+.tcb b { font-size: 18px; color: var(--ink); font-variant-numeric: tabular-nums; }
+.tcb em { margin-left: auto; font-style: normal; }
+.tcplaces { display: flex; flex-direction: column; gap: 10px; margin-top: 12px; }
+.tp { border: 1px solid var(--line-2); border-radius: 14px; padding: 10px; background: var(--surface); }
+.tp.lot { border-color: var(--green-mid); }
+.tp-head { display: flex; align-items: center; gap: 8px; }
+.tp-no { flex: none; width: 26px; height: 26px; border-radius: 50%; background: var(--green); color: #fff; font-size: 13px; font-weight: 800; display: inline-flex; align-items: center; justify-content: center; }
+.tp-name { flex: 1 1 auto; min-width: 0; height: 38px; border: 1px solid var(--line); border-radius: 9px; padding: 0 10px; font-size: 15px; font-weight: 700; background: var(--surface-2); color: var(--ink); }
+.tp-del { flex: none; width: 38px; height: 38px; border-radius: 9px; border: 1px solid #f3c1bd; background: #fff5f4; color: var(--danger); display: inline-flex; align-items: center; justify-content: center; }
+.tp-del svg { width: 18px; height: 18px; }
+.tp-seg { display: flex; margin: 8px 0; border: 1px solid var(--line-2); border-radius: 10px; overflow: hidden; }
+.tp-seg button { flex: 1 1 0; padding: 9px 4px; font-size: 13.5px; font-weight: 700; color: var(--ink-2); background: var(--surface); }
+.tp-seg button + button { border-left: 1px solid var(--line-2); }
+.tp-seg button.on { background: var(--green); color: #fff; }
+.tp-lot { display: flex; align-items: center; gap: 8px; margin-bottom: 8px; padding: 6px 10px; border-radius: 10px; background: var(--green-light); font-size: 13px; font-weight: 700; color: var(--green-deep); }
+.tp-lot input { width: 96px; height: 40px; border: 1px solid var(--green-mid); border-radius: 9px; text-align: center; font-size: 19px; font-weight: 800; background: #fff; font-variant-numeric: tabular-nums; }
+.tp-lot .u { font-weight: 600; color: var(--ink-2); }
+.tp-row { display: flex; align-items: center; gap: 6px; margin-top: 6px; }
+.tp-row .cl { flex: none; width: 52px; white-space: nowrap; font-size: 12px; font-weight: 700; color: var(--ink-2); }
+.tp-row input { flex: 1 1 0; min-width: 0; height: 54px; border: 1px solid var(--line-2); border-radius: 11px; text-align: center; font-size: 24px; font-weight: 800; background: var(--surface); font-variant-numeric: tabular-nums; }
+.tp-row input:focus { outline: 2px solid var(--green); border-color: var(--green); }
+.tp-row .ed-step { flex: none; width: 50px; height: 54px; border-radius: 11px; border: 1px solid var(--line-2); background: var(--surface-2); font-size: 22px; font-weight: 700; color: var(--green-dark); }
+.tp-row .ed-step.sm { width: 42px; font-size: 13px; }
+.tp-row .cu { flex: none; min-width: 26px; font-size: 12px; color: var(--ink-3); }
+.tp-sub { display: flex; align-items: baseline; gap: 5px; margin-top: 8px; padding-top: 7px; border-top: 1px dashed var(--line-2); font-size: 12.5px; color: var(--ink-3); }
+.tp-sub b { font-size: 17px; color: var(--green-deep); font-variant-numeric: tabular-nums; }
+.tp-sub em { margin-left: auto; font-style: normal; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.tcadd { width: 100%; margin-top: 10px; padding: 12px; border-radius: 12px; border: 1.5px dashed var(--green-mid); background: #f6fbf7; color: var(--green-dark); font-size: 14px; font-weight: 700; }
+.panel.tcnt .tcquick { margin-top: 10px; }
+.tcsum { flex: none; display: flex; align-items: baseline; gap: 6px; padding: 9px 4px 2px; border-top: 1px solid var(--line); font-size: 13px; color: var(--ink-3); }
+.tcsum b { font-size: 28px; font-weight: 800; color: var(--green-deep); font-variant-numeric: tabular-nums; }
+.tcsum em { margin-left: auto; font-style: normal; font-size: 14px; font-weight: 800; font-variant-numeric: tabular-nums; }
+.tcsum em.plus { color: var(--warn); } .tcsum em.minus { color: var(--danger); } .tcsum em.zero { color: var(--ok); }

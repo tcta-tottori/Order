@@ -2,7 +2,7 @@
 (function () {
   'use strict';
 
-  const APP_VERSION = '1.14.0';
+  const APP_VERSION = '1.15.0';
   const APP_DATE = '2026-11-30';
   const START_SHEET = '直近';
   const ALWAYS_RE = /在庫警告/;   // 位置にかかわらず表示対象にするシート
@@ -82,6 +82,7 @@
         state.stockUi = p.stockUi || {};
         state.checks = p.checks || {};
         state.counts = p.counts || {};
+        state.lotSizes = p.lotSizes || {};
         state.editsByFile = p.editsByFile || {};
       }
     } catch (e) { /* ignore */ }
@@ -89,7 +90,7 @@
   function savePrefs() {
     try {
       const names = state.panes.map((pn) => { const m = state.prepared.get(pn.idx); return m ? m.sheet.name : null; });
-      localStorage.setItem(LS_KEY, JSON.stringify({ opts: state.opts, views: state.views, colVis: state.colVis, lastSheet: state.lastSheet, split: state.split, splitRatio: state.splitRatio, splitNames: names, colFilters: state.colFilters, warnFilter: state.warnFilter, stockUi: state.stockUi, checks: state.checks, counts: state.counts, editsByFile: state.editsByFile }));
+      localStorage.setItem(LS_KEY, JSON.stringify({ opts: state.opts, views: state.views, colVis: state.colVis, lastSheet: state.lastSheet, split: state.split, splitRatio: state.splitRatio, splitNames: names, colFilters: state.colFilters, warnFilter: state.warnFilter, stockUi: state.stockUi, checks: state.checks, counts: state.counts, lotSizes: state.lotSizes || {}, editsByFile: state.editsByFile }));
     } catch (e) { /* ignore */ }
   }
 
@@ -2261,6 +2262,7 @@
       hr, heads,
       key: pick(/^※$/, /^キー$/),
       cat: pick(/^品目名称$/, /品目名/),
+      catCode: pick(/^品目1$/, /^品目コード$/, /^品目CD$/i, /^品目$/),
       deptCode: pick(/^部門コード$/, /部門CD/i),
       dept: pick(/^部門名称$/, /^部門名/, /倉庫/),
       shelf: pick(/^棚番$/, /棚番|ロケーション/),
@@ -2316,15 +2318,16 @@
     const txt = (c) => (c ? m.text(m.cell(r, c)).trim() : '');
     const num = (c) => stockNum(m, r, c);
     let xl = null;
-    for (const h of t.countCols) { const v = num(h.c); if (v !== null) xl = (xl || 0) + v; }
+    const xlPlaces = [];
+    for (const h of t.countCols) { const v = num(h.c); if (v !== null) { xl = (xl || 0) + v; xlPlaces.push({ name: h.text, v }); } }
     rec = {
       r, tana: true,
       key: txt(t.key) || 'r' + r,
-      cat: txt(t.cat), deptCode: txt(t.deptCode), dept: txt(t.dept) || '（部門なし）', shelf: txt(t.shelf),
+      cat: txt(t.cat), catCode: txt(t.catCode), deptCode: txt(t.deptCode), dept: txt(t.dept) || '（部門なし）', shelf: txt(t.shelf),
       code: txt(t.code), ext: txt(t.ext), model: txt(t.model), name: txt(t.name), unit: txt(t.unit),
       price: num(t.price), staff: txt(t.staff), supplier: txt(t.supplier),
       prev: num(t.prev), inQ: num(t.inQ), outQ: num(t.outQ), qty: num(t.book),
-      xlReal: xl, target: !!txt(t.target), xlReason: txt(t.reason), caseQty: '',
+      xlReal: xl, xlPlaces, target: !!txt(t.target), xlReason: txt(t.reason), caseQty: '',
     };
     rec.amount = rec.qty !== null && rec.price !== null ? rec.qty * rec.price : null;
     t.cache.set(r, rec);
@@ -2335,7 +2338,7 @@
   function tanaCount(m, rec) {
     const c = countOf(m, rec);
     if (c) return c;
-    if (rec.xlReal !== null) return { n: rec.xlReal, xl: true, why: rec.xlReason, u: 0 };
+    if (rec.xlReal !== null) return { n: rec.xlReal, xl: true, why: rec.xlReason, u: 0, places: rec.xlPlaces.map((x) => ({ name: x.name, mode: 'pc', lots: 0, lot: 0, pcs: x.v })) };
     return null;
   }
   function tanaDiff(m, rec) {
@@ -2575,7 +2578,7 @@
       const b = built.get(i);
       if (!b) return;
       b.card.scrollIntoView({ block: 'center', behavior: 'smooth' });
-      openCount(m, list[i], b.refresh, i + 1 < list.length ? () => openAt(i + 1) : null);
+      openTanaCount(m, list[i], b.refresh, i + 1 < list.length ? () => openAt(i + 1) : null);
     };
     function more() {
       const end = Math.min(list.length, pos + CHUNK);
@@ -2594,7 +2597,7 @@
           frag.appendChild(h);
         }
         const i = pos;
-        const b = buildTanaCard(m, rec, sync, ui);
+        const b = buildTanaCard(m, rec, sync, ui, () => openAt(i));
         b.next = i + 1 < list.length ? () => openAt(i + 1) : null;
         built.set(i, b);
         frag.appendChild(b.card);
@@ -2609,11 +2612,13 @@
     if (pos < list.length) io.observe(sentinel);
   }
 
-  function buildTanaCard(m, rec, sync, ui) {
+  function buildTanaCard(m, rec, sync, ui, openIt) {
     const card = el('div', 'scard tcard');
     const self = { card, refresh: null, next: null };
+    const open = () => (openIt ? openIt() : openTanaCount(m, rec, refresh, self.next));
 
-    const head = el('div', 'scard-head');
+    // ---- 上段: 品目・棚番・対象のバッジ
+    const top = el('div', 'tc-top');
     const chk = el('button', 'schk');
     chk.setAttribute('aria-label', '帳簿どおりとして記録する');
     chk.title = '帳簿どおり（差異なし）として記録';
@@ -2621,28 +2626,32 @@
     chk.addEventListener('click', (e) => {
       e.stopPropagation();
       if (countOf(m, rec)) putCount(m, rec, null);
-      else if (rec.qty !== null) putCount(m, rec, { n: rec.qty, b: null, p: null, u: 0, at: Date.now() });
-      else { openCount(m, rec, refresh, self.next); return; }
+      else if (rec.qty !== null) putCount(m, rec, { n: rec.qty, places: [{ name: defaultPlaceName(rec), mode: 'pc', lots: 0, lot: 0, pcs: rec.qty }], at: Date.now() });
+      else { open(); return; }
       refresh();
     });
-    head.appendChild(chk);
-    const ttl = el('div', 'ttl');
-    ttl.appendChild(el('b', null, rec.model || rec.code || `${rec.r} 行目`));
-    const sub = el('span');
-    if (rec.code && rec.model) sub.appendChild(el('i', 'cd', rec.code));
-    if (rec.name && rec.name !== rec.model) sub.appendChild(document.createTextNode(rec.name));
-    if (sub.childNodes.length) ttl.appendChild(sub);
-    head.appendChild(ttl);
-    const badges = el('div', 'tbadges');
-    if (rec.shelf) badges.appendChild(el('span', 'kbadge shelf', rec.shelf));
-    if (rec.target) badges.appendChild(el('span', 'kbadge tgt', '対象'));
-    if (badges.childNodes.length) head.appendChild(badges);
-    card.appendChild(head);
+    top.appendChild(chk);
+    const hin = el('span', 'tc-hin');
+    if (rec.catCode) hin.appendChild(el('b', null, rec.catCode));
+    hin.appendChild(document.createTextNode(rec.cat || '品目なし'));
+    top.appendChild(hin);
+    if (rec.shelf) top.appendChild(el('span', 'kbadge shelf', '棚 ' + rec.shelf));
+    if (rec.target) top.appendChild(el('span', 'kbadge tgt', '対象'));
+    card.appendChild(top);
+
+    // ---- 識別情報: 気高コード（品番）・代表機種を大きく、外部コード・品名を続けて
+    const ids = el('div', 'tc-ids');
+    const idBox = (k, v, cls) => { const d = el('div', 'tc-id' + (cls ? ' ' + cls : '')); d.appendChild(el('i', null, k)); d.appendChild(el('b', null, v || '—')); return d; };
+    ids.appendChild(idBox('気高コード（品番）', rec.code, 'code'));
+    ids.appendChild(idBox('代表機種', rec.model, 'model'));
+    ids.appendChild(idBox('外部コード', rec.ext, 'ext'));
+    ids.appendChild(idBox('品名', rec.name, 'name'));
+    card.appendChild(ids);
 
     const nums = el('div', 'snums');
     const numBox = (k, v, cls) => { const d = el('div', 'snum' + (cls ? ' ' + cls : '')); d.appendChild(el('i', null, k)); d.appendChild(el('b', null, v)); return d; };
     nums.appendChild(numBox('帳簿在庫（当月）', qtyU(rec.qty, rec.unit), 'big'));
-    nums.appendChild(numBox('帳簿金額', fmtYen(rec.amount), 'big'));
+    nums.appendChild(numBox('帳簿金額', fmtYen(rec.amount)));
     if (rec.price !== null) nums.appendChild(numBox('評価単価', fmtYen(rec.price)));
     card.appendChild(nums);
     if (rec.prev !== null || rec.inQ || rec.outQ) {
@@ -2650,23 +2659,16 @@
       mv.appendChild(el('span', null, `前月 ${sNum(rec.prev)}`));
       mv.appendChild(el('span', 'in', `入庫 +${sNum(rec.inQ || 0)}`));
       mv.appendChild(el('span', 'out', `出庫 −${sNum(rec.outQ || 0)}`));
+      if (ui.dept === TANA_ALL) mv.appendChild(el('span', 'dp', rec.dept));
       card.appendChild(mv);
     }
 
-    const cnt = el('button', 'scount');
-    cnt.addEventListener('click', () => openCount(m, rec, refresh, self.next));
+    // ---- 実棚（押すと入力パネル）
+    const cnt = el('button', 'scount tc-count');
+    cnt.addEventListener('click', open);
     card.appendChild(cnt);
     const why = el('div', 'twhy');
     card.appendChild(why);
-
-    const chips = el('div', 'schips');
-    const chip = (k, v) => { if (!v) return; const c = el('span', 'schip-i'); c.appendChild(el('i', null, k)); c.appendChild(document.createTextNode(v)); chips.appendChild(c); };
-    if (ui.dept === TANA_ALL) chip('部門', rec.dept);
-    chip('品目', rec.cat);
-    chip('担当', rec.staff);
-    chip('手配先', rec.supplier);
-    chip('外部', rec.ext);
-    if (chips.childNodes.length) card.appendChild(chips);
 
     function refresh(initial) {
       const c = tanaCount(m, rec);
@@ -2678,14 +2680,16 @@
       cnt.appendChild(el('i', null, '実棚'));
       if (!c) {
         cnt.appendChild(el('span', 'none', '未入力'));
-        cnt.appendChild(el('span', 'go', '数を入力'));
+        cnt.appendChild(el('span', 'go', '数量を入力'));
       } else {
         const v = el('div', 'val');
-        v.appendChild(el('b', null, sNum(c.n)));
-        if (rec.unit && !/^[-－ー]$/.test(rec.unit)) v.appendChild(el('span', 'u', rec.unit));
-        const lab = countLabel(c);
-        if (lab) v.appendChild(el('em', null, `（${lab}）`));
-        if (c.xl) v.appendChild(el('em', 'xl', 'Excel入力済'));
+        const line = el('div', 'tl');
+        line.appendChild(el('b', null, sNum(c.n)));
+        if (rec.unit && !/^[-－ー]$/.test(rec.unit)) line.appendChild(el('span', 'u', rec.unit));
+        if (c.xl) line.appendChild(el('em', 'xl', 'Excel入力済'));
+        v.appendChild(line);
+        const br = placesText(c, rec, true);
+        if (br) v.appendChild(el('small', 'br', br));
         cnt.appendChild(v);
         if (d !== null) {
           const dv = el('span', 'dv ' + (d > 0 ? 'plus' : d < 0 ? 'minus' : 'zero'));
@@ -2701,6 +2705,277 @@
     self.refresh = refresh;
     refresh(true);
     return self;
+  }
+
+  // ---------------------------------------------------------------- 棚卸の数量入力（複数箇所・個数 / ロット）
+  // 1 品目を複数の置き場で数えることを想定し、箇所ごとに「個数」か「ロット数 × 入数 + 端数」で入れる。
+  // 合計が実棚になる。ロットの入数は品番ごとに端末へ記憶する。
+  const PLACE_WORDS = ['棚', 'ライン', '仮置き', '出荷前', '検査待ち', '不良置き場'];
+  const defaultPlaceName = (rec) => (rec.shelf ? '棚 ' + rec.shelf : '箇所1');
+  const placeQty = (p) => (p.mode === 'lot' ? (p.lots || 0) * (p.lot || 0) + (p.pcs || 0) : (p.pcs || 0));
+  const round3 = (v) => Math.round(v * 1000) / 1000;
+  function lotMemo() { return state.lotSizes || (state.lotSizes = {}); }
+
+  /** 「棚HIP 5ロット×20+3 = 103 ／ 生産管理1 12」の形の内訳。 */
+  function placesText(c, rec, short) {
+    if (!c || !c.places || !c.places.length) return '';
+    const ps = c.places.filter((p) => placeQty(p) || c.places.length === 1);
+    if (short && c.places.length === 1 && c.places[0].mode !== 'lot') return c.places[0].name || '';
+    return ps.map((p) => {
+      const q = sNum(round3(placeQty(p)));
+      const lot = p.mode === 'lot' && p.lot ? `${p.lots || 0}ロット×${sNum(p.lot)}${p.pcs ? '+' + sNum(p.pcs) : ''}` : '';
+      return `${p.name || '箇所'}：${lot ? lot + (short ? '' : ' = ' + q) : q}`;
+    }).join(short ? ' ／ ' : ' / ');
+  }
+
+  let tc = null; // 入力中の品目
+  function tcntPanel() {
+    if ($('tcnt')) return $('tcnt');
+    const bg = el('div', 'sheet-bg'); bg.id = 'tcntBg'; bg.hidden = true;
+    const p = el('div', 'panel full tcnt'); p.id = 'tcnt'; p.hidden = true;
+    p.innerHTML = `
+      <div class="grip"></div>
+      <div class="panel-title"><h2>実棚数量を入力</h2><button class="iconbtn" data-act="close" aria-label="閉じる"><svg><use href="#i-x"/></svg></button></div>
+      <div class="panel-scroll">
+        <div class="tci" data-id="info"></div>
+        <div class="tcb" data-id="book"></div>
+        <div class="tcplaces" data-id="places"></div>
+        <button class="tcadd" data-act="add">＋ 別の箇所を追加</button>
+        <div class="cf-tools tcquick">
+          <button class="fchip" data-act="same">帳簿と同じ</button>
+          <button class="fchip" data-act="zero">すべて 0 にする</button>
+        </div>
+        <div class="cnt-why" data-id="whybox">
+          <div class="cw-head"><label>差異理由</label><em data-id="whyamt"></em></div>
+          <input data-id="why" type="text" placeholder="差異があるときに入力（任意）" autocomplete="off" />
+          <div class="cf-tools" data-id="whychips"></div>
+        </div>
+        <datalist id="tcntNames"></datalist>
+      </div>
+      <div class="tcsum" data-id="sum"></div>
+      <div class="cf-foot">
+        <button class="cf-clear" data-act="clear">取消</button>
+        <button class="cf-apply" data-act="save">保存</button>
+        <button class="cf-apply next" data-act="next">保存して次へ</button>
+      </div>`;
+    document.body.appendChild(bg);
+    document.body.appendChild(p);
+    const q = (k) => p.querySelector(`[data-id="${k}"]`);
+    const chips = q('whychips');
+    for (const w of ['計上漏れ（入出庫）', '置き場違い', '数え直し済み', '不良・廃棄', '預け品・預かり品']) {
+      const b = el('button', 'fchip', w);
+      b.addEventListener('click', () => { const i = q('why'); i.value = i.value === w ? '' : w; });
+      chips.appendChild(b);
+    }
+    bg.addEventListener('click', () => closePanel('tcnt', 'tcntBg'));
+    p.addEventListener('click', (e) => {
+      const b = e.target.closest('[data-act]');
+      if (!b || !tc) return;
+      const act = b.dataset.act;
+      if (act === 'close') closePanel('tcnt', 'tcntBg');
+      else if (act === 'add') { tc.places.push(newPlace(tc.rec, tc.places.length)); renderTcPlaces(true); }
+      else if (act === 'same') { if (tc.rec.qty === null) return; tc.places = [Object.assign(newPlace(tc.rec, 0), { name: tc.places[0] ? tc.places[0].name : defaultPlaceName(tc.rec), mode: 'pc', pcs: tc.rec.qty })]; renderTcPlaces(); }
+      else if (act === 'zero') { for (const pl of tc.places) { pl.lots = 0; pl.pcs = 0; } renderTcPlaces(); }
+      else if (act === 'clear') { const x = tc; putCount(x.m, x.rec, null); closePanel('tcnt', 'tcntBg'); if (x.onSaved) x.onSaved(); tc = null; }
+      else if (act === 'save') saveTc(false);
+      else if (act === 'next') saveTc(true);
+    });
+    return p;
+  }
+  function newPlace(rec, i) {
+    const memo = lotMemo()[rec.code];
+    const dec = DEC_UNIT_RE.test(unitNorm(rec.unit));
+    const lot = memo || (!dec && isBoxItem(rec) ? BOX_UNIT : 0);
+    return { name: i === 0 ? defaultPlaceName(rec) : `箇所${i + 1}`, mode: lot ? 'lot' : 'pc', lots: 0, lot, pcs: 0 };
+  }
+
+  function openTanaCount(m, rec, onSaved, next) {
+    const p = tcntPanel();
+    const q = (k) => p.querySelector(`[data-id="${k}"]`);
+    const c = tanaCount(m, rec);
+    let places;
+    if (c && c.places && c.places.length) places = c.places.map((x) => Object.assign({}, x));
+    else if (c && c.xl && rec.xlPlaces.length) places = rec.xlPlaces.map((x) => ({ name: x.name, mode: 'pc', lots: 0, lot: 0, pcs: x.v }));
+    else if (c) places = [Object.assign(newPlace(rec, 0), c.u > 0 && c.b != null ? { mode: 'lot', lots: c.b, lot: c.u, pcs: c.p || 0 } : { mode: 'pc', pcs: c.n })];
+    else places = [newPlace(rec, 0)];
+    tc = { m, rec, places, onSaved, next: next || null, dec: DEC_UNIT_RE.test(unitNorm(rec.unit)), uw: rec.unit && !/^[-－ー]$/.test(rec.unit) ? rec.unit : '' };
+
+    // 識別情報（大きく）
+    const info = q('info');
+    info.innerHTML = '';
+    const tagRow = el('div', 'tci-tags');
+    const hin = el('span', 'tc-hin');
+    if (rec.catCode) hin.appendChild(el('b', null, rec.catCode));
+    hin.appendChild(document.createTextNode(rec.cat || '品目なし'));
+    tagRow.appendChild(hin);
+    tagRow.appendChild(el('span', 'kbadge', rec.dept));
+    if (rec.shelf) tagRow.appendChild(el('span', 'kbadge shelf', '棚 ' + rec.shelf));
+    info.appendChild(tagRow);
+    const ids = el('div', 'tc-ids big');
+    const idBox = (k, v, cls) => { const d = el('div', 'tc-id' + (cls ? ' ' + cls : '')); d.appendChild(el('i', null, k)); d.appendChild(el('b', null, v || '—')); return d; };
+    ids.appendChild(idBox('気高コード（品番）', rec.code, 'code'));
+    ids.appendChild(idBox('代表機種', rec.model, 'model'));
+    ids.appendChild(idBox('外部コード', rec.ext, 'ext'));
+    ids.appendChild(idBox('品名', rec.name, 'name'));
+    info.appendChild(ids);
+    const book = q('book');
+    book.innerHTML = '';
+    book.appendChild(el('span', null, '帳簿在庫（当月）'));
+    book.appendChild(el('b', null, qtyU(rec.qty, rec.unit)));
+    if (rec.price !== null) book.appendChild(el('em', null, `単価 ${fmtYen(rec.price)}`));
+
+    // 箇所名の候補
+    const dl = $('tcntNames');
+    dl.innerHTML = '';
+    const names = new Set();
+    if (rec.shelf) names.add('棚 ' + rec.shelf);
+    for (const h of m.tana.countCols) names.add(h.text);
+    for (const w of PLACE_WORDS) names.add(w);
+    for (const n of names) { const o = el('option'); o.value = n; dl.appendChild(o); }
+
+    q('why').value = (c && c.why) || rec.xlReason || '';
+    p.querySelector('[data-act="next"]').hidden = !tc.next;
+    p.querySelector('[data-act="clear"]').hidden = !countOf(m, rec);
+    renderTcPlaces();
+    openPanel('tcnt', 'tcntBg');
+    p.querySelector('.panel-scroll').scrollTop = 0;
+  }
+
+  function renderTcPlaces(focusLast) {
+    const p = $('tcnt');
+    const box = p.querySelector('[data-id="places"]');
+    box.innerHTML = '';
+    const x = tc;
+    const multi = x.places.length > 1;
+    x.places.forEach((pl, i) => {
+      const w = el('div', 'tp' + (pl.mode === 'lot' ? ' lot' : ''));
+      const head = el('div', 'tp-head');
+      head.appendChild(el('span', 'tp-no', String(i + 1)));
+      const nm = el('input', 'tp-name');
+      nm.type = 'text'; nm.value = pl.name || ''; nm.placeholder = '箇所名（例: 棚 HIP・ライン横）';
+      nm.setAttribute('list', 'tcntNames');
+      nm.addEventListener('input', () => { pl.name = nm.value; });
+      head.appendChild(nm);
+      if (multi) {
+        const del = el('button', 'tp-del');
+        del.setAttribute('aria-label', 'この箇所を削除');
+        del.appendChild(svgUse('i-trash'));
+        del.addEventListener('click', () => { x.places.splice(i, 1); renderTcPlaces(); });
+        head.appendChild(del);
+      }
+      w.appendChild(head);
+
+      const seg = el('div', 'tp-seg');
+      for (const [mode, label] of [['pc', '個数で入力'], ['lot', 'ロットで入力']]) {
+        const b = el('button', mode === pl.mode ? 'on' : '', label);
+        b.addEventListener('click', () => {
+          if (pl.mode === mode) return;
+          const cur = placeQty(pl);
+          pl.mode = mode;
+          if (mode === 'lot') {
+            if (!pl.lot) pl.lot = lotMemo()[x.rec.code] || (isBoxItem(x.rec) ? BOX_UNIT : 0);
+            if (pl.lot) { pl.lots = Math.floor(cur / pl.lot); pl.pcs = round3(cur - pl.lots * pl.lot); } else { pl.lots = 0; pl.pcs = cur; }
+          } else { pl.pcs = cur; pl.lots = 0; }
+          renderTcPlaces();
+        });
+        seg.appendChild(b);
+      }
+      w.appendChild(seg);
+
+      const sub = el('div', 'tp-sub');
+      const upd = () => {
+        const q = round3(placeQty(pl));
+        sub.innerHTML = '';
+        sub.appendChild(el('span', null, '小計'));
+        sub.appendChild(el('b', null, sNum(q)));
+        sub.appendChild(el('span', 'u', x.uw));
+        if (pl.mode === 'lot') sub.appendChild(el('em', null, pl.lot ? `${pl.lots || 0} ロット × ${sNum(pl.lot)}${pl.pcs ? ' + ' + sNum(pl.pcs) : ''}` : '入数を入れてください'));
+        updateTcSum();
+      };
+      /** − [入力] ＋ の行。steps は ± ボタンの刻み。 */
+      const numRow = (label, get, set, opt) => {
+        const row = el('div', 'tp-row');
+        row.appendChild(el('label', 'cl', label));
+        const inp = el('input');
+        inp.type = 'number';
+        inp.min = '0';
+        inp.step = opt.dec ? 'any' : '1';
+        inp.setAttribute('inputmode', opt.dec ? 'decimal' : 'numeric');
+        inp.value = get() || '';
+        inp.placeholder = '0';
+        inp.addEventListener('focus', () => inp.select());
+        inp.addEventListener('input', () => { const v = opt.dec ? parseFloat(inp.value) : parseInt(inp.value, 10); set(Math.max(0, Number.isFinite(v) ? v : 0)); upd(); });
+        const step = (d) => { set(Math.max(0, round3((get() || 0) + d))); inp.value = get() || ''; upd(); };
+        for (const d of opt.minus) { const b = el('button', 'ed-step' + (Math.abs(d) > 1 ? ' sm' : ''), d === -1 ? '−' : String(d)); b.addEventListener('click', () => step(d)); row.appendChild(b); }
+        row.appendChild(inp);
+        for (const d of opt.plus) { const b = el('button', 'ed-step' + (d > 1 ? ' sm' : ''), d === 1 ? '＋' : '+' + d); b.addEventListener('click', () => step(d)); row.appendChild(b); }
+        if (opt.unit) row.appendChild(el('span', 'cu', opt.unit));
+        return row;
+      };
+      if (pl.mode === 'lot') {
+        const lotRow = el('div', 'tp-lot');
+        lotRow.appendChild(el('span', null, '1ロットの入数'));
+        const li = el('input');
+        li.type = 'number'; li.min = '1'; li.step = '1'; li.setAttribute('inputmode', 'numeric');
+        li.value = pl.lot || ''; li.placeholder = '例: 20';
+        li.addEventListener('focus', () => li.select());
+        li.addEventListener('input', () => {
+          pl.lot = Math.max(0, parseInt(li.value, 10) || 0);
+          if (pl.lot) { lotMemo()[x.rec.code] = pl.lot; savePrefs(); }
+          upd();
+        });
+        lotRow.appendChild(li);
+        lotRow.appendChild(el('span', 'u', x.uw || '個'));
+        w.appendChild(lotRow);
+        w.appendChild(numRow('ロット数', () => pl.lots, (v) => { pl.lots = Math.round(v); }, { minus: [-1], plus: [1], unit: 'ロット' }));
+        w.appendChild(numRow('端数', () => pl.pcs, (v) => { pl.pcs = v; }, { minus: [-1], plus: [1], unit: x.uw, dec: x.dec }));
+      } else {
+        w.appendChild(numRow('数量', () => pl.pcs, (v) => { pl.pcs = v; }, { minus: [-10, -1], plus: [1, 10], unit: x.uw, dec: x.dec }));
+      }
+      w.appendChild(sub);
+      box.appendChild(w);
+      upd();
+    });
+    if (focusLast) {
+      const last = box.lastElementChild;
+      if (last) { last.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); const nm = last.querySelector('.tp-name'); if (nm) nm.select(); }
+    }
+    updateTcSum();
+  }
+
+  function updateTcSum() {
+    const x = tc;
+    if (!x) return;
+    const p = $('tcnt');
+    const total = round3(x.places.reduce((a, pl) => a + placeQty(pl), 0));
+    const d = x.rec.qty === null ? null : round3(total - x.rec.qty);
+    const sum = p.querySelector('[data-id="sum"]');
+    sum.innerHTML = '';
+    sum.appendChild(el('span', 'k', x.places.length > 1 ? `合計（${x.places.length}箇所）` : '合計'));
+    sum.appendChild(el('b', null, sNum(total)));
+    sum.appendChild(el('span', 'u', x.uw));
+    const em = el('em', d === null ? '' : d > 0 ? 'plus' : d < 0 ? 'minus' : 'zero');
+    em.textContent = d === null ? '' : d === 0 ? '帳簿と一致' : `差異 ${d > 0 ? '+' : ''}${sNum(d)}`;
+    sum.appendChild(em);
+    const amt = d && x.rec.price ? d * x.rec.price : 0;
+    p.querySelector('[data-id="whybox"]').classList.toggle('need', !!d);
+    p.querySelector('[data-id="whyamt"]').textContent = amt ? `差異金額 ${yenSigned(amt)}` : '';
+  }
+
+  function saveTc(goNext) {
+    const x = tc;
+    if (!x) return;
+    const places = x.places.map((pl, i) => ({ name: (pl.name || '').trim() || `箇所${i + 1}`, mode: pl.mode, lots: pl.mode === 'lot' ? pl.lots || 0 : 0, lot: pl.mode === 'lot' ? pl.lot || 0 : 0, pcs: pl.pcs || 0 }));
+    if (places.some((pl) => pl.mode === 'lot' && pl.lots && !pl.lot)) { toast('ロットの入数を入れてください', true); return; }
+    const n = round3(places.reduce((a, pl) => a + placeQty(pl), 0));
+    const val = { n, places, at: Date.now() };
+    const w = $('tcnt').querySelector('[data-id="why"]').value.trim();
+    if (w) val.why = w;
+    putCount(x.m, x.rec, val);
+    if (x.onSaved) x.onSaved();
+    tc = null;
+    if (goNext === true && x.next) { const f = document.activeElement; if (f && f.blur) f.blur(); x.next(); return; }
+    closePanel('tcnt', 'tcntBg');
   }
 
   // ---------------------------------------------------------------- 棚卸の資料
@@ -2772,7 +3047,7 @@
     const file = state.fileMeta ? state.fileMeta.name : '';
     const sub = `元ファイル: ${file}   範囲: ${scope || 'すべて'}   作成: ${stamp}   ※元ファイルは変更していません`;
     const resHead = ['No', '部門コード', '部門名称', '棚番', '品番', '代表機種', '正規品名', '品目', '単位', '評価単価',
-      '前月在庫', '入庫', '出庫', '帳簿在庫(当月)', '実棚', '差異(数量)', '差異(金額)', '状態', '差異理由', '入力日時', '※'];
+      '前月在庫', '入庫', '出庫', '帳簿在庫(当月)', '実棚', '差異(数量)', '差異(金額)', '状態', '差異理由', '内訳（箇所別）', '入力日時', '※'];
     const recRow = (x, i) => {
       const c = tanaCount(m, x);
       const d = tanaDiff(m, x);
@@ -2781,7 +3056,7 @@
         x.prev, x.inQ, x.outQ, x.qty, c ? { v: c.n, s: 2 } : null,
         d === null ? null : { v: d, s: d ? 10 : 0 }, d === null ? null : Y(d * (x.price || 0)),
         c ? (d === 0 ? '一致' : d === null ? '入力済' : '差異') + (c.xl ? '（Excel）' : '') : '未入力',
-        c ? c.why || '' : '', c && c.at ? fmtDateTime(c.at) : '', x.key,
+        c ? c.why || '' : '', c ? placesText(c, x, false) : '', c && c.at ? fmtDateTime(c.at) : '', x.key,
       ];
     };
     const res = [[{ v: `棚卸結果（${s.done}/${s.n} 件入力・差異 ${s.diff} 件）`, s: 6 }], [{ v: sub, s: 3 }], [], resHead.map(H)];
@@ -2792,12 +3067,12 @@
     dl.forEach((x, i) => dif.push(recRow(x, i)));
     // 元のシートへ戻すための転記用（※ をキーに VLOOKUP / XLOOKUP できる）
     const tk = [[{ v: '転記用（※をキーに元の棚卸表へ貼り付け・参照できます）', s: 6 }], [{ v: sub, s: 3 }], [],
-      ['※', '品番', '部門コード', '棚番', '実棚値(合計)', '差異(数量)', '差異(金額)', '差異理由'].map(H)];
+      ['※', '品番', '部門コード', '棚番', '実棚値(合計)', '差異(数量)', '差異(金額)', '差異理由', '内訳（箇所別）'].map(H)];
     for (const x of list.slice().sort((a, b) => a.r - b.r)) {
       const c = countOf(m, x);
       if (!c) continue;
       const d = x.qty === null ? null : Math.round((c.n - x.qty) * 1000) / 1000;
-      tk.push([x.key, x.code, x.deptCode, x.shelf, c.n, d, d === null ? null : Math.round(d * (x.price || 0)), c.why || '']);
+      tk.push([x.key, x.code, x.deptCode, x.shelf, c.n, d, d === null ? null : Math.round(d * (x.price || 0)), c.why || '', placesText(c, x, false)]);
     }
     const sum = [
       [{ v: '棚卸サマリー', s: 6 }], [{ v: sub, s: 3 }], [],
@@ -2808,12 +3083,12 @@
     ];
     for (const d of s.deptList) sum.push([d.code, d.name, d.n, d.done, d.n - d.done, d.diff, Y(d.bookAmt), Y(d.realAmt), Y(d.diffAmt)]);
     sum.push([{ v: '合計', s: 9 }, { v: '', s: 9 }, { v: s.n, s: 9 }, { v: s.done, s: 9 }, { v: s.todo, s: 9 }, { v: s.diff, s: 9 }, { v: Math.round(s.bookAmt), s: 11 }, { v: Math.round(s.realAmt), s: 11 }, { v: Math.round(s.diffAmt), s: 11 }]);
-    const resCols = [6, 9, 14, 8, 15, 14, 24, 13, 6, 10, 9, 8, 8, 11, 9, 9, 11, 10, 20, 15, 18];
+    const resCols = [6, 9, 14, 8, 15, 14, 24, 13, 6, 10, 9, 8, 8, 11, 9, 9, 11, 10, 20, 30, 15, 18];
     return XlsxWrite.build([
       { name: 'サマリー', cols: [16, 18, 9, 9, 9, 9, 14, 15, 13], rows: sum },
-      { name: '棚卸結果', cols: resCols, rows: res, freeze: 4, filter: true, filterRange: `A4:U${res.length}` },
-      { name: '差異一覧', cols: resCols, rows: dif, freeze: 4, filter: true, filterRange: `A4:U${Math.max(4, dif.length)}` },
-      { name: '転記用', cols: [18, 15, 10, 8, 12, 10, 12, 24], rows: tk, freeze: 4 },
+      { name: '棚卸結果', cols: resCols, rows: res, freeze: 4, filter: true, filterRange: `A4:V${res.length}` },
+      { name: '差異一覧', cols: resCols, rows: dif, freeze: 4, filter: true, filterRange: `A4:V${Math.max(4, dif.length)}` },
+      { name: '転記用', cols: [18, 15, 10, 8, 12, 10, 12, 24, 36], rows: tk, freeze: 4 },
     ]);
   }
 
@@ -2826,7 +3101,7 @@
       [{ v: `棚卸記入表　${scope || 'すべて'}　（${list.length} 品目）`, s: 6 }],
       [{ v: `元ファイル: ${file}   作成: ${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()}   実施日：　　月　　日　　担当：　　　　　　確認：　　　　　　`, s: 3 }],
       [],
-      ['No', '棚番', '品番', '代表機種', '品名', '単位', '帳簿数', '実棚数', '差異', '✓', 'メモ'].map(H),
+      ['No', '棚番', '気高コード', '代表機種', '外部コード', '品名', '単位', '帳簿数', '実棚数', '差異', '✓', '箇所・メモ'].map(H),
     ];
     let last = null, no = 0;
     const byLoc = list.slice().sort((a, b) => a.deptCode.localeCompare(b.deptCode, 'ja') || a.dept.localeCompare(b.dept, 'ja')
@@ -2837,14 +3112,15 @@
       if (g !== last) {
         last = g;
         const label = `${x.deptCode ? x.deptCode + ' ' : ''}${x.dept}　›　${x.shelf ? '棚 ' + x.shelf : NO_SHELF}`;
-        rows.push([{ v: label, s: 9 }].concat(Array.from({ length: 10 }, () => ({ v: '', s: 9 }))));
+        rows.push([{ v: label, s: 9 }].concat(Array.from({ length: 11 }, () => ({ v: '', s: 9 }))));
       }
       const c = countOf(m, x);
       const df = c && x.qty !== null ? Math.round((c.n - x.qty) * 1000) / 1000 : null;
-      rows.push([++no, x.shelf, x.code, x.model, x.name, x.unit, x.qty, c ? { v: c.n, s: 2 } : { v: '', s: 7 }, df === null ? { v: '', s: 7 } : df, { v: '', s: 7 }, { v: c && c.why ? c.why : '', s: 7 }]);
+      const memo = c ? [placesText(c, x, false), c.why].filter(Boolean).join(' / ') : '';
+      rows.push([++no, x.shelf, x.code, x.model, x.ext, x.name, x.unit, x.qty, c ? { v: c.n, s: 2 } : { v: '', s: 7 }, df === null ? { v: '', s: 7 } : df, { v: '', s: 7 }, { v: memo, s: 7 }]);
     }
     return XlsxWrite.build([{
-      name: '棚卸記入表', cols: [5, 8, 15, 16, 30, 5, 9, 10, 8, 4, 18], rows, freeze: 4, rowHt: 21,
+      name: '棚卸記入表', cols: [5, 7, 14, 15, 15, 26, 5, 9, 10, 8, 4, 24], rows, freeze: 4, rowHt: 21,
       print: { landscape: true, titleRows: 4 },
     }]);
   }
